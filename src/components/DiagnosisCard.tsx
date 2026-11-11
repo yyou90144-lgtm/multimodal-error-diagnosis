@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import type { Diagnosis } from '@/lib/types';
-import { CONFIDENCE_LABEL, MODALITY_LABEL, parseTags, saveLocal, toCase } from '@/lib/store';
+import { CONFIDENCE_LABEL, MODALITY_LABEL, parseTags, saveLocal, toCase, type SavedCase } from '@/lib/store';
 import ReproPanel from './ReproPanel';
 
 interface Props {
@@ -19,6 +19,9 @@ export default function DiagnosisCard({ diagnosis: d, llmError, onSaved, compact
   const [title, setTitle] = useState('');
   const [tags, setTags] = useState('');
   const [note, setNote] = useState('');
+  const [appliesWhen, setAppliesWhen] = useState('');
+  const [owner, setOwner] = useState('');
+  const [verdict, setVerdict] = useState<SavedCase['verdict']>('confirmed');
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
 
   const script = tab === 'customer' ? d.customerScript : d.internalNote;
@@ -43,7 +46,14 @@ export default function DiagnosisCard({ diagnosis: d, llmError, onSaved, compact
   }
 
   async function save() {
-    const c = toCase(d, { title: title.trim() || d.title, tags: parseTags(tags), note: note.trim() });
+    const c = toCase(d, {
+      title: title.trim() || d.title,
+      tags: parseTags(tags),
+      note: note.trim(),
+      appliesWhen: appliesWhen.trim(),
+      owner: owner.trim(),
+      verdict,
+    });
     saveLocal(c);
     let msg = '已保存到本机案例库';
     try {
@@ -204,6 +214,27 @@ export default function DiagnosisCard({ diagnosis: d, llmError, onSaved, compact
               <div>
                 <label>标签（逗号分隔）</label>
                 <input type="text" value={tags} placeholder="视频生成, 审核, 已复现" onChange={(e) => setTags(e.target.value)} />
+              </div>
+              <div>
+                <label>适用条件（新人照抄前先看这里）</label>
+                <input
+                  type="text"
+                  value={appliesWhen}
+                  onChange={(e) => setAppliesWhen(e.target.value)}
+                  placeholder="例：只在参考视频≥6秒、真人素材时成立"
+                />
+              </div>
+              <div>
+                <label>记录人</label>
+                <input type="text" value={owner} onChange={(e) => setOwner(e.target.value)} placeholder="谁定的，后面好追问" />
+              </div>
+              <div>
+                <label>结论状态</label>
+                <select value={verdict} onChange={(e) => setVerdict(e.target.value as SavedCase['verdict'])}>
+                  <option value="confirmed">已确认</option>
+                  <option value="draft">草稿（还没定论）</option>
+                  <option value="overturned">已推翻</option>
+                </select>
               </div>
             </div>
             <label className="muted" style={{ display: 'block', marginTop: 10 }}>

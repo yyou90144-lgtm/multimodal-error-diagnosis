@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import DiagnosisCard from '@/components/DiagnosisCard';
 import Mark from '@/components/Mark';
+import { scoreCase } from '@/lib/caseMatch';
 import {
   CONFIDENCE_LABEL,
   MODALITY_LABEL,
@@ -12,6 +13,12 @@ import {
   mergeCases,
   type SavedCase,
 } from '@/lib/store';
+
+const VERDICT_LABEL: Record<string, string> = {
+  confirmed: '已确认',
+  overturned: '已推翻',
+  draft: '草稿',
+};
 
 export default function CasesPage() {
   const [cases, setCases] = useState<SavedCase[]>([]);
@@ -48,13 +55,17 @@ export default function CasesPage() {
   }, []);
 
   const shown = useMemo(() => {
-    const needle = q.trim().toLowerCase();
-    return cases.filter((c) => {
-      if (modality && c.modality !== modality) return false;
-      if (!needle) return true;
+    const needle = q.trim();
+    const base = cases.filter((c) => !modality || c.modality === modality);
+    if (!needle) return base;
+    const low = needle.toLowerCase();
+    const scored = base.map((c) => {
       const hay = `${c.title}\n${c.note}\n${c.tags.join(' ')}\n${c.rawInput}\n${c.positionLayer}\n${c.responsibilityLayer}`.toLowerCase();
-      return hay.includes(needle);
+      const hit = hay.includes(low);
+      const s = scoreCase(needle, c).score + (hit ? 20 : 0);
+      return { c, keep: hit || s >= 38, s };
     });
+    return scored.filter((x) => x.keep).sort((a, b) => b.s - a.s).map((x) => x.c);
   }, [cases, q, modality]);
 
   function remove(c: SavedCase) {
@@ -124,6 +135,9 @@ export default function CasesPage() {
           <article key={c.id} className="caseitem">
             <header>
               <h3>{c.title}</h3>
+              <span className={`badge ${c.verdict === 'overturned' ? 'danger' : c.verdict === 'confirmed' ? 'strong' : 'pending'}`}>
+                {VERDICT_LABEL[c.verdict ?? 'draft'] ?? c.verdict}
+              </span>
               <span className={`badge ${c.confidence}`}>{CONFIDENCE_LABEL[c.confidence] ?? c.confidence}</span>
               <span className="meta">{new Date(c.createdAt).toLocaleString('zh-CN')}</span>
             </header>
@@ -131,12 +145,19 @@ export default function CasesPage() {
               <span className="chip">{MODALITY_LABEL[c.modality] ?? c.modality}</span>
               <span className="chip">{c.positionLayer}</span>
               <span className="chip">{c.responsibilityLayer}</span>
+              {c.owner ? <span className="chip">记录人：{c.owner}</span> : null}
               {c.tags.map((t) => (
                 <span key={t} className="chip">
                   #{t}
                 </span>
               ))}
             </div>
+            {c.appliesWhen ? (
+              <p className="muted">
+                <strong>适用条件：</strong>
+                {c.appliesWhen}
+              </p>
+            ) : null}
             {c.note && <p>{c.note}</p>}
             <div className="actions">
               <button className="small" onClick={() => setOpen(c)}>

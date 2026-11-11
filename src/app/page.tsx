@@ -4,7 +4,11 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import type { Diagnosis } from '@/lib/types';
 import { hasLLM, loadLLM, toLLMOverride } from '@/lib/llmConfig';
+import { rankCases, type CaseMatch } from '@/lib/caseMatch';
+import { fetchAllCases, invalidateCaseCache } from '@/lib/caseService';
+import { type SavedCase } from '@/lib/store';
 import DiagnosisCard from '@/components/DiagnosisCard';
+import SimilarCases from '@/components/SimilarCases';
 import Mark from '@/components/Mark';
 
 const SAMPLES: Array<{ label: string; text: string }> = [
@@ -99,7 +103,21 @@ export default function Home() {
   const [error, setError] = useState<string | null>(null);
   const [over, setOver] = useState(false);
   const [llmReady, setLlmReady] = useState(true);
+  const [matches, setMatches] = useState<CaseMatch[]>([]);
+  const [adopted, setAdopted] = useState<SavedCase | null>(null);
+  const [lastQuery, setLastQuery] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
+
+  function adopt(c: SavedCase) {
+    setAdopted(c);
+    setDiag(c.diagnosis);
+  }
+
+  async function refreshCases() {
+    invalidateCaseCache();
+    const all = await fetchAllCases(true);
+    if (lastQuery.trim()) setMatches(rankCases(lastQuery, all, 3));
+  }
 
   // localStorage 只能在浏览器里读，挂载后再判定，避免服务端渲染不一致
   useEffect(() => {
@@ -216,9 +234,19 @@ export default function Home() {
       if (!res.ok || !json.diagnosis) {
         setError(json.error || `诊断失败（HTTP ${res.status}）`);
         setDiag(null);
+        setMatches([]);
       } else {
         setDiag(json.diagnosis);
         setLlmError(json.llmError ?? null);
+        setAdopted(null);
+        const q = [text, clean.model, clean.taskId].filter(Boolean).join('\n');
+        setLastQuery(q);
+        try {
+          const all = await fetchAllCases();
+          setMatches(rankCases(q, all, 3));
+        } catch {
+          setMatches([]);
+        }
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -386,6 +414,9 @@ export default function Home() {
                   setDiag(null);
                   setError(null);
                   setLlmError(null);
+                  setMatches([]);
+                  setAdopted(null);
+                  setLastQuery('');
                 }}
               >
                 清空
@@ -414,8 +445,18 @@ export default function Home() {
         </div>
 
         <div>
+          {adopted && (
+            <div className="notice info" style={{ marginBottom: 12 }}>
+              正在看案例库里的现成结论（{adopted.title}，{adopted.createdAt.slice(0, 10)} 记录）。
+              {adopted.appliesWhen ? ` 适用条件：${adopted.appliesWhen}` : ''}
+              <button type="button" className="ghost small" style={{ marginLeft: 8 }} onClick={() => setAdopted(null)}>
+                收起提示
+              </button>
+            </div>
+          )}
+          {matches.length > 0 && <SimilarCases matches={matches} onAdopt={adopt} />}
           {diag ? (
-            <DiagnosisCard diagnosis={diag} llmError={llmError} />
+            <DiagnosisCard diagnosis={diag} llmError={llmError} onSaved={refreshCases} />
           ) : (
             <div className="panel">
               <h2>诊断结果</h2>

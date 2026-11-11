@@ -13,6 +13,28 @@ export interface SavedCase {
   rawInput: string;
   diagnosis: Diagnosis;
   origin?: 'local' | 'remote';
+  /** 这条结论现在还算不算数：工程师确认过 / 后来被推翻 / 草稿 */
+  verdict?: 'confirmed' | 'overturned' | 'draft';
+  /** 适用条件：写清「什么情况下这个结论成立」，防止被生搬硬套 */
+  appliesWhen?: string;
+  /** 记这条的人，新人要追的时候找得到 */
+  owner?: string;
+}
+
+/** 卡片之外的案例元信息，存进 diagnosis 的 jsonb 里，不需要改库表结构 */
+export interface CaseMeta {
+  verdict?: SavedCase['verdict'];
+  appliesWhen?: string;
+  owner?: string;
+}
+
+export function caseMetaOf(c: SavedCase): CaseMeta {
+  const m = (c.diagnosis as unknown as { caseMeta?: CaseMeta }).caseMeta;
+  return {
+    verdict: c.verdict ?? m?.verdict,
+    appliesWhen: c.appliesWhen ?? m?.appliesWhen,
+    owner: c.owner ?? m?.owner,
+  };
 }
 
 const KEY = 'dqa.cases.v1';
@@ -53,7 +75,10 @@ export function newId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function toCase(d: Diagnosis, extra: { title?: string; tags?: string[]; note?: string } = {}): SavedCase {
+export function toCase(
+  d: Diagnosis,
+  extra: { title?: string; tags?: string[]; note?: string; verdict?: SavedCase['verdict']; appliesWhen?: string; owner?: string } = {},
+): SavedCase {
   return {
     id: newId(),
     createdAt: new Date().toISOString(),
@@ -67,6 +92,18 @@ export function toCase(d: Diagnosis, extra: { title?: string; tags?: string[]; n
     rawInput: d.rawInput,
     diagnosis: d,
     origin: 'local',
+    verdict: extra.verdict ?? 'confirmed',
+    appliesWhen: extra.appliesWhen ?? '',
+    owner: extra.owner ?? '',
+  };
+}
+
+/** 送往云端的 payload：把案例元信息折进 diagnosis，避免改库表 */
+export function casePayload(c: SavedCase): SavedCase {
+  const meta: CaseMeta = caseMetaOf(c);
+  return {
+    ...c,
+    diagnosis: { ...c.diagnosis, caseMeta: meta } as unknown as Diagnosis,
   };
 }
 

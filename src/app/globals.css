@@ -182,3 +182,19 @@ ul.check li::before { content: "✓"; position: absolute; left: 0; color: var(--
 .kv dd { margin: 0; font-family: var(--mono); font-size: 12.5px; word-break: break-all; }
 
 .footer { margin-top: 28px; color: var(--ink-3); font-size: 12px; }
+
+/* 相似案例：一线同事先看这个，而不是重新推断 */
+.similar { border-color: #c9d6f3; background: #fbfcff; }
+.similar h2 { margin-bottom: 10px; }
+.simcase { border-top: 1px dashed var(--line); padding: 10px 0 4px; }
+.simcase:first-of-type { border-top: 0; padding-top: 2px; }
+.simhead { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 14px; }
+.simhead strong { font-weight: 620; }
+.simmeta { font-size: 12px; }
+.simscore { flex: 0 0 auto; min-width: 34px; text-align: center; font-family: var(--mono); font-size: 12px; color: var(--ink-2); border: 1px solid var(--line); border-radius: 6px; padding: 1px 4px; background: #fff; }
+.simscore.strong { color: #fff; background: var(--accent); border-color: var(--accent); }
+.simbody { margin-top: 4px; font-size: 12.5px; }
+.simapply { margin-top: 4px; font-size: 12.5px; color: var(--ink-2); }
+.simdetail { display: inline-block; }
+.simdetail summary { cursor: pointer; font-size: 12px; }
+.simdetail .pre { max-height: 220px; overflow: auto; margin: 6px 0 0; }

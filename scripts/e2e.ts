@@ -9,6 +9,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import DiagnosisCard from '@/components/DiagnosisCard';
 import ReproPanel from '@/components/ReproPanel';
+import SimilarCases from '@/components/SimilarCases';
+import { toCase } from '@/lib/store';
 import type { Diagnosis } from '@/lib/types';
 
 const samples: { name: string; text: string; fields?: Record<string, unknown> }[] = [
@@ -98,6 +100,21 @@ async function main() {
     const reproOk = reproHtml.includes('接口地址') && reproHtml.includes('复现要点');
     if (!reproOk) failures++;
     console.log(`${reproOk ? '✓' : '✗'} ReproPanel 渲染 → ${reproHtml.length} 字符`);
+
+    // 相似案例面板：命中时要能看见分数、状态、适用条件
+    const fakeCase = {
+      ...toCase(first[0], { title: '参考视频失败（历史案例）', verdict: 'confirmed' as const, appliesWhen: '真人素材 + 参考视频', owner: '小王' }),
+      id: '22222222-2222-4222-8222-222222222222',
+    };
+    const simHtml = renderToStaticMarkup(
+      React.createElement(SimilarCases, {
+        matches: [{ item: fakeCase, score: 81, reasons: ['报错文案高度重合'], strong: true }],
+        onAdopt: () => {},
+      }),
+    );
+    const simOk = simHtml.includes('高度相似的案例') && simHtml.includes('81') && simHtml.includes('小王') && simHtml.includes('适用条件');
+    if (!simOk) failures++;
+    console.log(`${simOk ? '✓' : '✗'} SimilarCases 渲染 → ${simHtml.length} 字符`);
   }
 
   // 案例库接口（未配 Supabase 时应降级为 local 且不报错）

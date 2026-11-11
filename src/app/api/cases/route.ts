@@ -1,5 +1,5 @@
 import { CASES_TABLE, getSupabase, type CaseRow } from '@/lib/supabase';
-import type { SavedCase } from '@/lib/store';
+import { caseMetaOf, casePayload, type SavedCase } from '@/lib/store';
 import type { Diagnosis } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -7,7 +7,8 @@ export const runtime = 'nodejs';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function rowToCase(r: CaseRow): SavedCase {
-  return {
+  const diagnosis = (r.diagnosis ?? {}) as Diagnosis;
+  const c: SavedCase = {
     id: r.id,
     createdAt: r.created_at,
     title: r.title,
@@ -18,9 +19,14 @@ function rowToCase(r: CaseRow): SavedCase {
     tags: r.tags ?? [],
     note: r.note ?? '',
     rawInput: r.raw_input ?? '',
-    diagnosis: r.diagnosis as Diagnosis,
+    diagnosis,
     origin: 'remote',
   };
+  const meta = caseMetaOf(c);
+  c.verdict = meta.verdict ?? 'draft';
+  c.appliesWhen = meta.appliesWhen ?? '';
+  c.owner = meta.owner ?? '';
+  return c;
 }
 
 export async function GET() {
@@ -56,18 +62,19 @@ export async function POST(req: Request) {
     return Response.json({ ok: false, storage: 'local', reason: '未配置 Supabase' });
   }
 
+  const payload = casePayload(c);
   const row = {
-    ...(UUID.test(c.id) ? { id: c.id } : {}),
-    created_at: c.createdAt || new Date().toISOString(),
-    title: c.title.slice(0, 200),
-    modality: c.modality,
-    confidence: c.confidence,
-    position_layer: c.positionLayer,
-    responsibility_layer: c.responsibilityLayer,
-    tags: (c.tags ?? []).slice(0, 12),
-    note: (c.note ?? '').slice(0, 4000),
-    raw_input: (c.rawInput ?? '').slice(0, 20000),
-    diagnosis: c.diagnosis,
+    ...(UUID.test(payload.id) ? { id: payload.id } : {}),
+    created_at: payload.createdAt || new Date().toISOString(),
+    title: payload.title.slice(0, 200),
+    modality: payload.modality,
+    confidence: payload.confidence,
+    position_layer: payload.positionLayer,
+    responsibility_layer: payload.responsibilityLayer,
+    tags: (payload.tags ?? []).slice(0, 12),
+    note: (payload.note ?? '').slice(0, 4000),
+    raw_input: (payload.rawInput ?? '').slice(0, 20000),
+    diagnosis: payload.diagnosis,
   };
 
   const { data, error } = await sb.from(CASES_TABLE).insert(row).select('id').single();

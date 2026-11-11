@@ -4,6 +4,8 @@
  */
 import { runDiagnosis } from '../src/lib/diagnose';
 import { buildRepro, toCurl, toPython } from '../src/lib/repro';
+import { rankCases, scoreCase } from '../src/lib/caseMatch';
+import { toCase } from '../src/lib/store';
 import type { Diagnosis } from '../src/lib/types';
 
 interface Case {
@@ -185,5 +187,41 @@ function checkRepro(name: string, ok: boolean, detail: string) {
   checkRepro('复现·Python 用 os.environ', toPython(spec).includes("os.environ['API_KEY']"), toPython(spec));
 }
 
+/* ---------- 案例检索：同一个人问第二次，应该直接给出旧结论 ---------- */
+let caseFail = 0;
+function checkCase(name: string, ok: boolean, detail?: string) {
+  if (!ok) {
+    caseFail++;
+    console.error(`FAIL ${name}${detail ? ` → ${detail}` : ''}`);
+  } else {
+    console.log(`ok   ${name}`);
+  }
+}
+
+{
+  const raw = `HTTP/1.1 400
+{"error":{"message":"Unsupported value: 'temperature' does not support 0 with this model.","param":"temperature","code":"unsupported_value"}}`;
+  const c = toCase(runDiagnosis({ text: raw }), { title: 'temperature 传 0 被拒', verdict: 'confirmed' });
+  const hits = rankCases(raw, [c]);
+  checkCase('案例命中·同一段报错', hits.length === 1 && hits[0].strong, JSON.stringify(hits.map((h) => h.score)));
+  checkCase('案例命中·分数足够高', (hits[0]?.score ?? 0) >= 70, String(hits[0]?.score));
+
+  const other = toCase(runDiagnosis({ text: `{"code":"","message":"Video task failed"}` }), { title: '视频失败' });
+  const hits2 = rankCases(raw, [other]);
+  checkCase('案例不命中·无关案例', hits2.length === 0, JSON.stringify(hits2.map((h) => h.score)));
+
+  const overturned = { ...c, id: 'x', verdict: 'overturned' as const };
+  const a = scoreCase(raw, c).score;
+  const b = scoreCase(raw, overturned).score;
+  checkCase('案例降权·已推翻的结论', a - b >= 20, `${a} vs ${b}`);
+}
+
+{
+  const raw = `{"code":"","message":"Video task failed","task_id":"mtask_9f2c1b7a"}`;
+  const same = toCase(runDiagnosis({ text: raw }), { title: '参考视频失败' });
+  const diffModality = { ...same, id: 'y', modality: 'image-generation' };
+  checkCase('案例降权·模态不同', scoreCase(raw, same).score - scoreCase(raw, diffModality).score >= 15);
+}
+
 console.log(`${reproFail ? `${reproFail} repro failed` : 'repro ok'}`);
-if (fail > 0 || reproFail > 0) process.exitCode = 1;
+if (fail > 0 || reproFail > 0 || caseFail > 0) process.exitCode = 1;
