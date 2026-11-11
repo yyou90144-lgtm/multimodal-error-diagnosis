@@ -1,0 +1,13 @@
+node_modules/
+.next/
+.test-dist/
+.e2e-dist/
+.env
+.env.local
+.next-cache/
+.npm-cache/
+.tmp/
+*.log
+
+*.tsbuildinfo
+

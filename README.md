@@ -1,0 +1,138 @@
+# 多模态报错诊断台
+
+把「客户发来一张报错截图 / 一段报错文本」变成一张可以直接回给客户的诊断卡：定性、证据、已排除项、下一步对照实验、客户版话术、内部记录。规则匹配不调大模型，模型只做两件事——截图识别字段、规则未命中时给一次兜底建议——所以日常查询是零成本、可离线复现的。
+
+面向的不只是视频：文本、图片理解、图片生成、视频生成、音频、文档都按同一套位置层 + 责任层来定位。
+
+诊断卡的第三个 tab 是「复现」：把这次失败还原成一个最小可复现请求，出 curl / Python 两版，请求体可以直接改、改完实时重算。原文里如果有客户端当时发的请求体，会优先原样还原；没有才按模态给模板。
+
+## 快速开始
+
+```bash
+npm install
+cp .env.example .env.local     # 至少填 LLM_API_KEY，截图识别才可用
+npm run dev                    # http://localhost:3000
+```
+
+没有 `.env.local` 也能跑：纯文本诊断完全不依赖任何外部服务，案例库自动降级到浏览器 localStorage。
+
+## 环境变量
+
+| 变量 | 作用 | 不填的后果 |
+| --- | --- | --- |
+| `LLM_BASE_URL` | OpenAI 兼容网关地址，默认 `https://api.naoshengyun.com` | 用默认值 |
+| `LLM_API_KEY` | 服务端调用模型的 key（只存在服务端，不进浏览器） | 截图识别不可用，未命中时无兜底建议 |
+| `LLM_MODEL` | 文本模型 | 默认即可 |
+| `LLM_VISION_MODEL` | 视觉模型，用于识别报错截图 | 回落到 `LLM_MODEL` |
+| `SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_URL` | Supabase 项目地址 | 案例库只存本地 |
+| `SUPABASE_SERVICE_ROLE_KEY` | 服务端写入用 | —— |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | 浏览器只读用 | —— |
+
+## 它是怎么判的
+
+**位置层**（错在链路的哪一段，10 个）：入站校验 → 鉴权与额度 → 路由与模型映射 → 参数映射与转译 → 素材前置处理 → 上游提交 → 上游执行 → 回传与组装 → 流式转发 → 链路/网络。
+
+**责任层**（该谁改，8 个）：客户参数、客户素材、平台代码、平台文案、上游、链路、双方、待确认。
+
+**置信度**：`strong` 可直接下定论；`medium` 要补一句「待确认」；`pending` 只给方向和下一步。规则里写死了每条规则的确定性等级，`compose` 取最高分命中项的等级，证据不足时强制降级。
+
+**多模态的关键判断**：`code` 为空、`message` 是「Video task failed」这类通用文案、没有上游 Request id、但有任务 ID —— 说明请求根本没到上游，故障在平台前置环节（下载 / 探测 / 审核 / 转码 / 能力开关 / 代码兜底分支）。这种情况只写「平台前置环节 + 待确认」，不直接认「不是内容审核」，因为本地抽帧送审同样不产生上游请求。
+
+### 输出里为什么有「已排除」
+
+排查最贵的不是找到原因，是反复怀疑已经排除过的东西。诊断卡固定带一节「已排除」，每条都写清是靠什么证据排除的（有上游 Request id → 请求没到上游；状态码 < 500 → 不是上游 5xx；401 → 不是额度不足……）。
+
+### 红线
+
+客户版话术会过一遍 `redline.ts`：把「上游 / 渠道 / 账号池 / LiteVar / Ark / 火山 / 字节 / 豆包」替换成「服务提供方」，把「肯定是 / 100% / 保证 / 不是我们的问题」这类不可撤回的说法改软，`pending` 状态禁止出现「已确认 / 根因是」。内部记录不过滤，渠道名照常保留——排查要能对上账。
+
+## 规则怎么维护
+
+全部规则在 `src/lib/rules.json`，54 条，分七组：通用、文本、图片、视频、音频、转译、异步任务。加一条规则最少要写这些字段：
+
+```jsonc
+{
+  "id": "txt-xxx",                    // 唯一，稳定，别改
+  "group": "文本",
+  "title": "一句话结论",
+  "priority": 90,                     // 分数，越高越优先；通用兜底给低分（20~40）
+  "determinism": "strong",            // strong / medium / weak / pending
+  "when": { "all": ["关键词"], "any": ["...", "..."], "none": ["排除词"], "regex": "可选正则" },
+  "positionLayer": "参数映射与转译",
+  "responsibilityLayer": "客户参数",
+  "cause": "内部看的完整因果链",
+  "customerCause": "客户能听懂的一句话原因",
+  "customerFix": "客户该怎么做（命令、代码、控制台路径）",
+  "internalAction": "内部还要查什么",
+  "excluded": ["这条能顺带排除什么"],
+  "next": [{ "action": "对照实验", "ifSuccess": "说明什么", "ifFail": "说明什么" }],
+  "pending": ["还缺什么证据"]
+}
+```
+
+匹配前文本会归一化（剥 base64、URL、request_id、UUID、时间戳、终端色码），关键词比对时两边都去掉引号——否则原文里的 `'temperature'` 和规则里的 `temperature` 对不上，这类「时灵时不灵」很难查。
+
+改完规则跑回归：
+
+```bash
+npm test          # 9 条历史样本，覆盖转译 502 / 参数 400 / 包装 502 / 503 / 流式中断 / 缺 model / 413 / 非 JSON 包 502 / 空 code
+npm run test:e2e  # 直接调 route handler + 渲染组件，不需要起服务器
+```
+
+## 案例库
+
+前端「存入案例库」会双写：先写 localStorage（一定能成），再 POST `/api/cases` 写 Supabase（没配就静默降级）。`/cases` 页合并两边数据，按时间倒序，可按关键词和模态筛选。
+
+Supabase 建表：把 `supabase/schema.sql` 贴进 SQL Editor 跑一遍即可，里面已经建了 `diagnosis_cases` 表、三个索引和 anon 读/写策略。
+
+> ⚠️ 上线前必改：schema 里的 anon 写策略等于「拿到 anon key 的人都能写」。如果案例里会出现客户名、请求体、账号信息，请改成 service_role + 服务端鉴权，并关掉 anon 的 insert 策略。
+
+## 部署到 Vercel
+
+1. 推到 GitHub，Vercel 里 Import 这个仓库（Root Directory 选 `web/` 如果你把仓库根放在上一层）。
+2. Environment Variables 里填上面那张表。
+3. Deploy。构建命令默认 `next build` 就行。
+
+截图走的是 data URL，Vercel 请求体上限 4.5MB，前端已经自动把长边压到 1600、JPEG 0.85；再大的图请让用户直接粘文字。
+
+一次最多 6 张截图（总大小约 3.7MB 上限），多张会一起送进视觉模型当成同一条线索合并抽取，字段冲突写进 `notes`。多张图如果是**不同的报错**，请分几次诊断——合并会得到一张混合卡片。
+
+## 已知限制
+
+- **只看输入，不看后台**。没有接调用日志/上游回执，所以「无上游痕迹」只能判到「平台前置环节、待确认」，判不到具体是哪一步拦截的。想再进一步，需要给诊断台接一个只读查日志的接口。
+- **截图会引入 OCR 风险**。所以只要同时粘了文字，就以文字为准；纯截图时会在证据里标一条「OCR 结果，识别错一个字结论就可能错」，让结论可被人工推翻。
+- **规则没命中才调模型**，且模型结论一律标 `pending`、写「（模型建议，待确认）」，不覆盖规则。
+- 本机沙箱里 `next dev` / `next build` 会因子进程管道被拦而失败，所以另给了 `npm run dev:sandbox`（进程内起 dev server）。正常机器/Vercel 上用标准命令即可。
+
+## 在这台机器上跑（沙箱受限，非标准命令）
+
+```powershell
+# 依赖（沙箱里必须禁用 postinstall 脚本，npm.ps1 还会被执行策略拦）
+& "C:\Program Files\nodejs\npm.cmd" install --ignore-scripts --no-audit --no-fund
+
+# 类型检查 / 回归 / 端到端
+node node_modules\typescript\bin\tsc --noEmit
+node node_modules\typescript\bin\tsc -p tsconfig.test.json; node .test-dist\scripts\regression.js
+node node_modules\typescript\bin\tsc -p tsconfig.e2e.json; node scripts/run-e2e.js
+
+# 生产构建（必须开 worker_threads，否则 Next 会 fork 子进程被拦成 EPERM）
+$env:SKIP_TYPECHECK="1"; $env:NEXT_WORKER_THREADS="1"
+node node_modules\next\dist\bin\next build
+node node_modules\next\dist\bin\next start -p 3417
+```
+
+`SKIP_TYPECHECK=1` 只影响本机构建（类型由 `tsc --noEmit` 单独保证）；`NEXT_WORKER_THREADS=1` 只在构建时要，运行时不需要。两者都不设时，Vercel 走的是默认配置。
+
+## 目录
+
+```
+src/lib/rules.json   规则库（唯一需要经常改的文件）
+src/lib/extract.ts   从文本/JSON 里抽字段
+src/lib/match.ts     规则匹配与打分
+src/lib/clues.ts     结构线索（无上游痕迹、4xx 被包成 5xx、部分成功……）
+src/lib/compose.ts   把命中项组装成诊断卡（证据/已排除/下一步/范围提示/话术）
+src/lib/redline.ts   客户版话术红线
+src/lib/diagnose.ts  编排：抽取 → 匹配 → 线索 → 组装 → 可选模型兜底
+src/lib/llm.ts       服务端代理模型（截图识别 + 未命中兜底）
+src/app/api/*        两个接口：/api/analyze、/api/cases
+```

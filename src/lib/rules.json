@@ -1,0 +1,1655 @@
+{
+  "version": "1.1.0",
+  "updatedAt": "2026-11-11",
+  "positionLayers": [
+    "入站校验",
+    "鉴权与额度",
+    "路由与模型映射",
+    "参数映射与转译",
+    "素材前置处理",
+    "上游提交",
+    "上游执行",
+    "回传与组装",
+    "流式转发",
+    "链路/网络"
+  ],
+  "responsibilityLayers": [
+    "客户参数",
+    "客户素材",
+    "平台代码",
+    "平台文案",
+    "上游",
+    "链路",
+    "双方",
+    "待确认"
+  ],
+  "rules": [
+    {
+      "id": "gen-apikey-required",
+      "group": "通用",
+      "title": "请求没带鉴权信息",
+      "priority": 94,
+      "determinism": "strong",
+      "when": {
+        "all": [
+          "api key"
+        ],
+        "any": [
+          "required",
+          "missing",
+          "not provided",
+          "未提供",
+          "缺少",
+          "没有"
+        ]
+      },
+      "positionLayer": "入站校验",
+      "responsibilityLayer": "客户参数",
+      "cause": "请求头里没有 Authorization（或 x-api-key），网关在入站层直接拒绝，请求根本没有进入路由，所以不会有上游痕迹。",
+      "customerCause": "这次请求没有携带有效的鉴权信息，请求在进入处理前就被拦截了。",
+      "customerFix": "在请求头加上 `Authorization: Bearer <你的 key>`。如果用的是 SDK，检查 key 和 base_url 是否设在了真正发起请求的那个客户端实例上——最常见的原因是初始化了一个客户端，调用时却用了另一个没配 key 的实例，或者经过自己的二次封装后 header 被覆盖。",
+      "internalAction": "让客户提供脱敏后的实际请求头（或抓包/日志里的 header 行），以及 SDK 初始化代码。确认是客户端没带，还是网关在某条路径上把 header 丢了。",
+      "excluded": [
+        "上游渠道故障",
+        "模型能力或额度问题",
+        "参数写法"
+      ],
+      "next": [
+        {
+          "action": "让客户先用 curl 直接请求 /v1/models 验证 key 本身",
+          "ifSuccess": "key 有效 → 问题在客户客户端或 SDK 的 header 传递，继续查调用链",
+          "ifFail": "key 本身无效 → 转「key 无效」分支，先解决凭证"
+        }
+      ],
+      "pending": [
+        "客户实际发出的请求头（脱敏）"
+      ]
+    },
+    {
+      "id": "gen-apikey-invalid",
+      "group": "通用",
+      "title": "API Key 无效",
+      "priority": 92,
+      "determinism": "strong",
+      "when": {
+        "any": [
+          "invalid api key",
+          "incorrect api key",
+          "api key not valid",
+          "invalid_api_key",
+          "无效的 key",
+          "key 无效",
+          "invalid token",
+          "invalid authentication"
+        ]
+      },
+      "positionLayer": "鉴权与额度",
+      "responsibilityLayer": "客户参数",
+      "cause": "凭证校验失败：key 拼错、被截断（复制时少了字符）、用了别的平台的 key，或 key 已被轮换。",
+      "customerCause": "提供的 API Key 没有通过校验。",
+      "customerFix": "到控制台重新复制完整 key（注意首尾空格和换行），确认用的是这个平台而不是别家的 key；如果最近轮换过 key，旧 key 会立即失效。",
+      "internalAction": "核对 key 前缀/长度是否符合本平台格式；查该 key 是否已删除或轮换。",
+      "excluded": [
+        "模型能力问题",
+        "额度问题"
+      ]
+    },
+    {
+      "id": "gen-apikey-disabled",
+      "group": "通用",
+      "title": "Key 处于禁用状态（待分责）",
+      "priority": 86,
+      "determinism": "pending",
+      "when": {
+        "any": [
+          "api key is disabled",
+          "key has been disabled",
+          "key 已禁用",
+          "disabled api key",
+          "key disabled"
+        ]
+      },
+      "positionLayer": "鉴权与额度",
+      "responsibilityLayer": "待确认",
+      "cause": "「key 被禁用」是状态不是原因。可能是客户自己删除/轮换了 key，可能是平台因欠费或风控禁用，也可能是上游账号层的凭证失效后被平台标记。三种情况的处理人完全不同。",
+      "customerCause": "这把 Key 目前处于禁用状态。",
+      "customerFix": "先确认这把 key 是否还在控制台的启用列表里；如果显示正常但仍报禁用，把 key 的后 6 位发给平台核对。",
+      "internalAction": "按 key 查禁用原因与操作人：客户主动删除 / 欠费 / 风控 / 上游账号失效。禁用时间点与客户首次报错时间对齐可快速定位。",
+      "excluded": [
+        "请求体格式",
+        "模型能力"
+      ],
+      "pending": [
+        "被禁用的是客户 key 还是上游账号 key",
+        "禁用时间与操作人"
+      ]
+    },
+    {
+      "id": "gen-quota",
+      "group": "通用",
+      "title": "额度或余额不足",
+      "priority": 88,
+      "determinism": "strong",
+      "when": {
+        "any": [
+          "insufficient_quota",
+          "quota exceeded",
+          "insufficient balance",
+          "余额不足",
+          "额度不足",
+          "欠费",
+          "arrears",
+          "billing",
+          "payment required",
+          "exceeded your current quota"
+        ]
+      },
+      "positionLayer": "鉴权与额度",
+      "responsibilityLayer": "客户参数",
+      "cause": "账户余额或套餐额度已耗尽，鉴权通过但计费校验失败。",
+      "customerCause": "账户余额或可用额度不足。",
+      "customerFix": "充值或调整套餐后再试；如果是子账号，确认它的额度没有被主账号限制。",
+      "internalAction": "核对账单与扣费流水，确认是余额为 0 还是单次请求预估费用超过剩余额度。",
+      "excluded": [
+        "模型能力问题",
+        "上游故障"
+      ]
+    },
+    {
+      "id": "gen-ratelimit",
+      "group": "通用",
+      "title": "触发限流",
+      "priority": 82,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "rate limit",
+          "too many requests",
+          "429",
+          "频率限制",
+          "请求过于频繁",
+          "requests per minute",
+          "rpm limit",
+          "tpm limit"
+        ]
+      },
+      "positionLayer": "鉴权与额度",
+      "responsibilityLayer": "客户参数",
+      "cause": "单位时间请求数或 token 数超过配额。注意 429 也可能来自上游账号池被限流后被平台透传，这时客户侧降速没用。",
+      "customerCause": "请求频率超过了当前套餐的限制。",
+      "customerFix": "降低并发、加指数退避重试（建议 1s/2s/4s，最多 3 次）；批量任务改成串行或加队列。",
+      "internalAction": "看 429 是本平台限流器返回的（body 带本平台字段）还是上游透传的（带上游 request id）。前者调额度，后者看账号池水位。",
+      "next": [
+        {
+          "action": "让客户把并发降到 1 重试 10 次",
+          "ifSuccess": "全部成功 → 确认是限流，按并发扩容或降速",
+          "ifFail": "仍然 429 → 看是否上游账号池整体被限流"
+        }
+      ]
+    },
+    {
+      "id": "gen-no-accounts",
+      "group": "通用",
+      "title": "没有可用账号（路由层）",
+      "priority": 88,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "no available accounts",
+          "no available account",
+          "无可用账号",
+          "没有可用账号",
+          "no available channel",
+          "no channel available",
+          "渠道不可用",
+          "no available upstream"
+        ]
+      },
+      "positionLayer": "路由与模型映射",
+      "responsibilityLayer": "待确认",
+      "cause": "路由层没有为该模型找到可用账号：可能是该模型没绑定账号、账号全部被限流/停用/超额，也可能是客户所在分组没有这个模型的权限。请求没有提交到上游。",
+      "customerCause": "当前这个模型暂时没有可用的服务资源。",
+      "customerFix": "换一个同能力的模型先跑通；如果是业务必须用这个模型，联系平台确认开通状态。",
+      "internalAction": "查该模型当前绑定的账号数、各自状态（正常/限流/禁用/超额）、以及客户分组与模型的授权关系。",
+      "excluded": [
+        "客户参数写法",
+        "上游模型拒绝"
+      ],
+      "pending": [
+        "该模型账号池水位",
+        "客户分组是否授权该模型"
+      ]
+    },
+    {
+      "id": "gen-timeout",
+      "group": "通用",
+      "title": "请求超时",
+      "priority": 74,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "context deadline exceeded",
+          "deadline exceeded",
+          "timeout",
+          "timed out",
+          "超时",
+          "etimedout",
+          "econnreset",
+          "connection reset"
+        ]
+      },
+      "positionLayer": "链路/网络",
+      "responsibilityLayer": "待确认",
+      "cause": "超时是现象，不是原因。要分三种：连不上（DNS/TCP/TLS）、连上但上游迟迟不返回（上游慢或排队）、返回途中断开（流式转发）。三者的责任方和修法完全不同。",
+      "customerCause": "请求在等待响应时超时了。",
+      "customerFix": "同步请求建议客户端超时设到 120s 以上；长内容或视频生成请用异步任务接口，不要用同步接口硬等。",
+      "internalAction": "看耗时落在哪个阶段（stage 字段/日志时间戳差值）：建连耗时高 → 链路；首 token 前耗时高 → 上游排队；输出中途断 → 流式转发。",
+      "next": [
+        {
+          "action": "用同样的请求体直连上游或换一条出口链路重试一次",
+          "ifSuccess": "直连成功 → 平台出口或链路问题",
+          "ifFail": "直连也超时 → 上游侧问题或请求体本身过大"
+        }
+      ],
+      "pending": [
+        "超时发生在建连、首包还是中途",
+        "同一请求的耗时分布"
+      ]
+    },
+    {
+      "id": "gen-413",
+      "group": "通用",
+      "title": "请求体过大（413）",
+      "priority": 84,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "413",
+          "payload too large",
+          "request entity too large",
+          "请求体过大",
+          "body too large",
+          "content too large",
+          "request too large"
+        ]
+      },
+      "positionLayer": "入站校验",
+      "responsibilityLayer": "客户参数",
+      "cause": "请求体超过网关或上游的体积上限。**多模态场景下最常见的不是「历史太长」，而是一张或几张 base64 图片/视频把 body 撑爆了**——base64 会让原始文件膨胀约 33%。先看 body 里有没有 data: 开头的长串。",
+      "customerCause": "这次请求的数据量超过了接口允许的上限。",
+      "customerFix": "多模态：把 base64 内联改为公网 URL 或素材库引用，这是最有效的一步；必须内联时先压缩图片（长边 1024 以内、JPEG 质量 80）。纯文本：减少一次带的历史轮数或附件。",
+      "internalAction": "看 413 是本平台入站层返回的还是上游返回的（body 特征不同）。本平台返回说明是网关 body 上限，可评估是否放宽；上游返回说明要客户侧减量。",
+      "excluded": [
+        "模型能力问题",
+        "鉴权问题"
+      ],
+      "next": [
+        {
+          "action": "让客户把同一请求里的图片改成 URL 引用再发一次",
+          "ifSuccess": "成功 → 确认是体积问题，给出压缩/URL 方案",
+          "ifFail": "仍 413 → 看是否平台 body 上限过低，需调整网关配置"
+        }
+      ]
+    },
+    {
+      "id": "gen-5xx-generic",
+      "group": "通用",
+      "title": "5xx（尚未定位到具体一跳）",
+      "priority": 26,
+      "determinism": "weak",
+      "when": {
+        "any": [
+          "internal server error",
+          "bad gateway",
+          "service unavailable",
+          "gateway timeout",
+          "500",
+          "502",
+          "503",
+          "504"
+        ]
+      },
+      "positionLayer": "回传与组装",
+      "responsibilityLayer": "待确认",
+      "cause": "5xx 只说明链路上某一跳失败了，不说明是哪一跳。同一个 502 可能是上游返回的、平台转译时崩的、也可能是包装层把 400 改写成 502 的结果。**不能只凭状态码定性。**",
+      "customerCause": "服务端在处理这次请求时出现了异常。",
+      "customerFix": "先原样重试一次，确认是否稳定复现；把完整报错（含 request id / 任务 id）发给平台，不要只发状态码。",
+      "internalAction": "必须拿到这一跳的原始 body 与链路日志：谁产生的 502、有没有上游 request id、body 是不是平台自己的错误结构。",
+      "excluded": [
+        "客户参数写法（在拿到原始 body 前不能排除，也不能认定）"
+      ],
+      "pending": [
+        "502 由哪一跳产生",
+        "原始上游返回体"
+      ]
+    },
+    {
+      "id": "gen-wrapper",
+      "group": "通用",
+      "title": "通用包装文案（真正原因被吞）",
+      "priority": 30,
+      "determinism": "weak",
+      "when": {
+        "any": [
+          "upstream request failed",
+          "upstream error",
+          "上游请求失败",
+          "上游异常",
+          "temporarily unavailable",
+          "服务暂时不可用",
+          "please try again later",
+          "unexpected error"
+        ]
+      },
+      "positionLayer": "回传与组装",
+      "responsibilityLayer": "待确认",
+      "cause": "这是包装后的通用文案。上游的结构化错误（带 code / type / request id）被平台替换成了一句人话，原始原因丢失。任何「通用到可以套在任何故障上」的句子都应该先当成包装词处理，再去找被包住的原始返回。",
+      "customerCause": "服务端返回了一个通用错误，暂时无法判断具体环节。",
+      "customerFix": "先原样重试并保留完整报错；如果稳定复现，把这单的 request id / 任务 id 发给平台。",
+      "internalAction": "按 request id 拉完整链路日志，找 raw upstream response 与 stage；如果是平台自己构造的兜底错误，检查对应分支的日志是否记录了真实 err。",
+      "excluded": [
+        "客户参数问题（未拿到原始返回前无法判断）"
+      ],
+      "pending": [
+        "被包装掉的原始错误体",
+        "错误产生的 stage"
+      ]
+    },
+    {
+      "id": "gen-stream-abort",
+      "group": "通用",
+      "title": "流式回传中途断开",
+      "priority": 84,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "forward failed after response started",
+          "after response started",
+          "premature close",
+          "unexpected end of stream",
+          "stream interrupted",
+          "流式中断",
+          "econnaborted",
+          "socket hang up",
+          "connection closed"
+        ]
+      },
+      "positionLayer": "流式转发",
+      "responsibilityLayer": "双方",
+      "cause": "已经开始回传才失败。上游生成中途断开、平台转发层断链、或客户侧提前关闭连接，都会长这样。此时 HTTP 状态码往往已经是 200，客户端看到的是「内容截断」而不是报错，容易误判成模型输出短。",
+      "customerCause": "流式响应在传输过程中中断了。",
+      "customerFix": "客户端要处理 `[DONE]` 缺失的情况并做重试；不要在收到第一个 chunk 后就关闭连接；代理层（nginx/网关）关闭缓冲或调大 read timeout。",
+      "internalAction": "对齐三个时间点：上游最后一个 chunk、平台转发最后一个 chunk、客户端断开时间。谁先断谁负责。",
+      "excluded": [
+        "参数写法",
+        "额度问题"
+      ],
+      "pending": [
+        "是上游先断还是客户端先断"
+      ]
+    },
+    {
+      "id": "gen-protocol-transfer",
+      "group": "转译",
+      "title": "协议转译失败",
+      "priority": 90,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "cannot be represented by the requested protocol",
+          "requested protocol",
+          "protocol conversion",
+          "无法用请求的协议表示",
+          "protocol not supported"
+        ]
+      },
+      "positionLayer": "参数映射与转译",
+      "responsibilityLayer": "平台代码",
+      "cause": "客户按 A 协议（通常是 OpenAI 兼容）请求，平台要转成上游 B 协议（Gemini/Anthropic 原生等），但某个字段在 B 协议里没有对应表达，转译层直接拒绝。高发字段：thinking/reasoning 块、tool 结果、多模态 part 类型、role 名称。",
+      "customerCause": "这次请求里有当前协议无法表达的内容。",
+      "customerFix": "先去掉这个字段（或换等价的写法）再试；如果业务必须用，换一个原生支持该能力的模型。",
+      "internalAction": "定位是哪个字段触发：拿请求体逐字段二分。若是平台缺少映射（客户按标准协议传、上游也支持但转译没做），算平台代码问题，需补映射。",
+      "excluded": [
+        "上游模型能力不足（这是转译层先拒绝，请求没到模型）"
+      ],
+      "pending": [
+        "触发拒绝的具体字段"
+      ]
+    },
+    {
+      "id": "gen-model-required",
+      "group": "通用",
+      "title": "缺少 model 字段",
+      "priority": 90,
+      "determinism": "strong",
+      "when": {
+        "any": [
+          "model is required",
+          "model 不能为空",
+          "non-empty string",
+          "must be a valid json",
+          "model: string required",
+          "缺少 model",
+          "model field is required",
+          "missing model",
+          "provide a model",
+          "model parameter",
+          "model 参数",
+          "must provide model"
+        ]
+      },
+      "positionLayer": "入站校验",
+      "responsibilityLayer": "客户参数",
+      "cause": "请求体里没有 model，或 model 是空字符串/非字符串。入站校验直接拒绝，未进入路由。",
+      "customerCause": "请求体里缺少 model 字段，或它的值不是有效的模型名。",
+      "customerFix": "在请求体顶层加上 `\"model\": \"<模型名>\"`，注意是字符串、不能是 null，也不要放在 metadata 里。",
+      "internalAction": "让客户贴完整请求体（脱敏）。常见坑：SDK 的 model 参数名写错、用了 `model_name`、或模板变量没渲染。",
+      "excluded": [
+        "上游故障",
+        "额度问题"
+      ]
+    },
+    {
+      "id": "gen-messages-required",
+      "group": "通用",
+      "title": "缺少 messages 字段",
+      "priority": 90,
+      "determinism": "strong",
+      "when": {
+        "any": [
+          "messages is required",
+          "messages must be",
+          "missing messages",
+          "messages 不能为空",
+          "缺少 messages",
+          "messages: field required",
+          "messages field is required"
+        ]
+      },
+      "positionLayer": "入站校验",
+      "responsibilityLayer": "客户参数",
+      "cause": "请求体没有 messages，或 messages 不是数组/为空数组。",
+      "customerCause": "请求体里缺少 messages 字段，或它是空的。",
+      "customerFix": "传 `\"messages\": [{\"role\":\"user\",\"content\":\"...\"}]`，至少一条；多模态时 content 用数组形式。",
+      "internalAction": "核对客户 SDK 调用方式；图片生成/视频生成类接口不用 messages，提示客户可能用错了接口路径。",
+      "excluded": [
+        "上游故障"
+      ]
+    },
+    {
+      "id": "gen-invalid-json",
+      "group": "通用",
+      "title": "请求体不是合法 JSON",
+      "priority": 78,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "invalid json",
+          "failed to parse json",
+          "unexpected token",
+          "unexpected end of json",
+          "json parse error",
+          "json 解析失败",
+          "malformed json",
+          "cannot unmarshal"
+        ]
+      },
+      "positionLayer": "入站校验",
+      "responsibilityLayer": "双方",
+      "cause": "两种情况要分开：客户端序列化出错（中文引号、末尾逗号、把对象当字符串二次编码、内容里有未转义换行），或链路/平台把 body 截断了（此时报错位置常在 body 末尾）。",
+      "customerCause": "请求体的 JSON 格式不合法。",
+      "customerFix": "用 JSON 校验器检查一次；内容里有换行或引号时，确保走 JSON 序列化而不是字符串拼接。",
+      "internalAction": "看报错里的 offset 是否等于 body 长度：等于 → 大概率被截断（平台/链路）；小于 → 客户端格式问题。",
+      "pending": [
+        "报错 offset 与 body 实际长度"
+      ]
+    },
+    {
+      "id": "gen-upstream-non-json",
+      "group": "通用",
+      "title": "上游返回的不是合法 JSON（被包成 5xx）",
+      "priority": 92,
+      "determinism": "strong",
+      "when": {
+        "any": [
+          "invalid character",
+          "looking for beginning of value",
+          "unexpected token <",
+          "unexpected character <",
+          "non-json response",
+          "返回的不是 json",
+          "非合法 json",
+          "html instead of json"
+        ]
+      },
+      "positionLayer": "回传与组装",
+      "responsibilityLayer": "平台代码",
+      "cause": "上游返回了 HTML/纯文本（常见于 404 页面、网关拦截页、限流页），平台解析 JSON 失败后把异常统一包成 502。真正的根因在上游或链路的响应格式，不在客户请求。",
+      "customerCause": "这次请求在服务端转发环节失败了，和你的参数写法关系不大。",
+      "customerFix": "稍后重试；持续出现请把报错时间和 request id 发给平台，不需要改代码。",
+      "internalAction": "抓该 request id 的上游原始响应（状态码 + 前 500 字节），确认是 404 页、HTML 错误页还是网关限流页；若是上游返回 HTML，转上游；若是本地拼装出错，修包装逻辑，不要把解析异常直接抛成 502。",
+      "excluded": [
+        "客户参数错误",
+        "额度不足"
+      ],
+      "pending": [
+        "上游原始响应体"
+      ]
+    },
+    {
+      "id": "gen-content-filter",
+      "group": "通用",
+      "title": "内容审核命中",
+      "priority": 84,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "content_policy",
+          "content policy",
+          "content filter",
+          "safety",
+          "sensitive",
+          "违规内容",
+          "内容审核",
+          "审核不通过",
+          "inappropriate",
+          "blocked by",
+          "risk control",
+          "风控"
+        ]
+      },
+      "positionLayer": "素材前置处理",
+      "responsibilityLayer": "客户素材",
+      "cause": "「审核命中」不等于「客户发了违规内容」。链路上可能有三层审核：客户自己的审核、平台前置审核（本地抽帧/送审，不产生上游请求）、上游模型侧审核。三层的文案和返回结构不同，责任方也不同。图片/视频是抽帧送审，单帧命中会对整条内容生效。",
+      "customerCause": "这次请求的内容没有通过安全审核。",
+      "customerFix": "换素材，而不是改提示词。图片/视频重点检查：可识别的真人（尤其公众人物）、证件与文字、品牌标识、暴力或擦边画面；换一帧能过的版本再试。",
+      "internalAction": "区分是哪一层拦的：有上游 request id → 上游审核；无上游痕迹但有本地审核日志 → 平台前置；两者都没有 → 可能是模型拒答而非审核。",
+      "excluded": [
+        "模型能力问题",
+        "参数写法"
+      ],
+      "pending": [
+        "审核命中的是哪一层",
+        "命中的具体帧/片段"
+      ]
+    },
+    {
+      "id": "gen-overloaded",
+      "group": "通用",
+      "title": "服务繁忙/过载",
+      "priority": 52,
+      "determinism": "weak",
+      "when": {
+        "any": [
+          "overloaded",
+          "server busy",
+          "system busy",
+          "capacity",
+          "系统繁忙",
+          "当前繁忙",
+          "请稍后重试",
+          "try again later",
+          "high demand"
+        ]
+      },
+      "positionLayer": "上游执行",
+      "responsibilityLayer": "上游",
+      "cause": "上游或平台资源池瞬时打满。通常是短时现象，和客户参数无关，但持续出现说明容量不足。",
+      "customerCause": "当前服务请求量较大，暂时无法处理。",
+      "customerFix": "加退避重试；批量任务错峰。",
+      "internalAction": "看同时段同模型的失败率是否整体抬升；若只有该客户，看是否其并发占满了配额。"
+    },
+    {
+      "id": "gen-model-notfound",
+      "group": "通用",
+      "title": "模型不存在或未开通",
+      "priority": 84,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "model not found",
+          "no such model",
+          "unknown model",
+          "invalid model",
+          "模型不存在",
+          "未找到模型",
+          "unsupported model",
+          "model is not supported",
+          "does not exist"
+        ]
+      },
+      "positionLayer": "路由与模型映射",
+      "responsibilityLayer": "双方",
+      "cause": "模型名不在平台的映射表里（拼写/大小写/版本号错），或该分组没有开通这个模型。也要注意反向情况：平台把客户模型名原样透传给上游，上游不认识——这是平台映射缺失。",
+      "customerCause": "请求的模型名当前不可用。",
+      "customerFix": "用控制台「模型列表」里的完整名称（注意大小写和版本后缀）；别名不一定都支持。",
+      "internalAction": "核对平台映射表是否有该模型、是否对该分组开放；若客户用的是标准名而平台没映射，属平台配置缺失。",
+      "excluded": [
+        "上游模型能力问题（请求未到达模型）"
+      ]
+    },
+    {
+      "id": "gen-no-permission",
+      "group": "通用",
+      "title": "无权访问（403）",
+      "priority": 78,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "does not have access",
+          "no permission",
+          "not authorized",
+          "无权",
+          "没有权限",
+          "forbidden",
+          "403",
+          "access denied",
+          "not allowed"
+        ]
+      },
+      "positionLayer": "鉴权与额度",
+      "responsibilityLayer": "双方",
+      "cause": "鉴权通过但授权不足：key 所属分组没有该模型权限、IP 不在白名单、或上游账号没有该能力的授权（多模态常见：账号级未开通图片/视频能力）。",
+      "customerCause": "当前凭证没有访问该模型或该能力的权限。",
+      "customerFix": "确认 key 所属分组是否包含该模型；如果平台要求 IP 白名单，把出口 IP 报给平台加白。",
+      "internalAction": "查三层授权：客户分组→模型、客户 IP→白名单、平台账号→上游能力。多模态失败优先查第三层。",
+      "pending": [
+        "是分组授权、IP 白名单还是上游能力未开通"
+      ]
+    },
+    {
+      "id": "gen-key-expired",
+      "group": "通用",
+      "title": "凭证已过期",
+      "priority": 76,
+      "determinism": "medium",
+      "when": {
+        "all": [
+          "expired"
+        ],
+        "any": [
+          "key",
+          "token",
+          "凭证",
+          "credential",
+          "signature"
+        ]
+      },
+      "positionLayer": "鉴权与额度",
+      "responsibilityLayer": "客户参数",
+      "cause": "临时凭证（STS/短期 token）到期，或 key 设置了有效期。",
+      "customerCause": "当前使用的凭证已经过期。",
+      "customerFix": "重新获取凭证并替换；如果是短期 token，检查刷新逻辑是否在过期前生效。",
+      "internalAction": "确认是客户侧临时凭证还是平台签发的 token；后者要查签发与刷新链路。"
+    },
+    {
+      "id": "txt-temperature-deprecated",
+      "group": "文本",
+      "title": "temperature 已被该模型弃用",
+      "priority": 92,
+      "determinism": "strong",
+      "when": {
+        "any": [
+          "temperature is deprecated",
+          "temperature` is deprecated",
+          "temperature 已弃用",
+          "temperature is not supported",
+          "unsupported value: temperature",
+          "temperature is unsupported"
+        ]
+      },
+      "positionLayer": "参数映射与转译",
+      "responsibilityLayer": "客户参数",
+      "cause": "部分推理类模型不再接受 temperature（固定采样），或只接受默认值。这是模型/上游的接口约定变更，不是平台故障。",
+      "customerCause": "当前模型不再支持 temperature 参数。",
+      "customerFix": "直接删掉 `temperature` 字段（不要传 null，null 也可能被判为非法）；如果代码里是统一封装的参数，按模型做白名单。",
+      "internalAction": "确认是上游模型弃用还是平台转译层误判；若上游仍支持而平台拒绝，属平台问题。",
+      "excluded": [
+        "额度问题",
+        "网络问题"
+      ]
+    },
+    {
+      "id": "txt-temperature-zero",
+      "group": "文本",
+      "title": "temperature=0 被拒",
+      "priority": 82,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "does not support 0",
+          "only the default (1) value is supported",
+          "unsupported value: temperature",
+          "temperature does not support",
+          "temperature must be",
+          "temperature 不支持"
+        ],
+        "regex": "temperature\\s*[:=]\\s*0(?:\\.0+)?\\b|temperature.{0,40}(only the default|does not support).{0,10}0"
+      },
+      "positionLayer": "参数映射与转译",
+      "responsibilityLayer": "客户参数",
+      "cause": "部分模型把 0 解释为「未设置」或要求 temperature>0，也有上游要求最小值 0.01/0.1。0 是很多客户「求确定性」的默认写法，所以这个坑高发。",
+      "customerCause": "当前模型不接受 temperature=0。",
+      "customerFix": "删掉 temperature，或改用 0.1（多数模型能接受的最小值）；需要确定性时用 seed（若模型支持）而不是 temperature=0。",
+      "internalAction": "查该模型文档的取值范围；若平台文档没写清楚，补文档。",
+      "excluded": [
+        "模型拒绝生成"
+      ]
+    },
+    {
+      "id": "txt-max-tokens",
+      "group": "文本",
+      "title": "max_tokens 超出上限",
+      "priority": 90,
+      "determinism": "strong",
+      "when": {
+        "all": [
+          "max_tokens"
+        ],
+        "any": [
+          "exceeds",
+          "maximum",
+          "too large",
+          "must be",
+          "超过",
+          "上限",
+          "greater than",
+          "out of range"
+        ]
+      },
+      "positionLayer": "参数映射与转译",
+      "responsibilityLayer": "客户参数",
+      "cause": "max_tokens（或 max_completion_tokens）超过该模型的输出上限。注意有的模型上限是 4096，客户按 32768 填；也有平台把 max_tokens 当「输入+输出总长」校验，与上游语义不一致。",
+      "customerCause": "max_tokens 超过了当前模型允许的最大值。",
+      "customerFix": "改成报错里给出的上限以下（留 10%~20% 余量）；需要长输出换长输出模型，而不是硬填大数。",
+      "internalAction": "核对平台字段语义是否与上游一致：若平台按总长校验而上游按输出校验，属平台转译问题。",
+      "excluded": [
+        "模型能力不足（这是参数校验，请求未执行）"
+      ]
+    },
+    {
+      "id": "txt-unsupported-param",
+      "group": "文本",
+      "title": "不支持的参数",
+      "priority": 84,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "unsupported parameter",
+          "unrecognized request argument",
+          "unknown parameter",
+          "unsupported field",
+          "extra fields not permitted",
+          "不支持的参数",
+          "unexpected keyword",
+          "additional properties"
+        ]
+      },
+      "positionLayer": "参数映射与转译",
+      "responsibilityLayer": "双方",
+      "cause": "客户传了该模型不认的参数。两种性质完全不同：模型原生不支持（客户改），或平台转译时没映射（平台改）。只看这条报错分不出来。",
+      "customerCause": "请求里包含了当前模型不支持的参数。",
+      "customerFix": "先用最小请求（只留 model 和 messages）跑通，再逐个加回参数定位是哪个字段；定位到后删掉或换等价写法。",
+      "internalAction": "拿该参数名对照上游协议：上游支持但平台没映射 → 平台代码问题；上游也不支持 → 客户侧。",
+      "next": [
+        {
+          "action": "用最小请求体（model + messages）复现",
+          "ifSuccess": "成功 → 逐字段加回，二分定位非法参数",
+          "ifFail": "最小请求也失败 → 不是参数问题，回到主链路排查"
+        }
+      ]
+    },
+    {
+      "id": "txt-reasoning-effort-none",
+      "group": "文本",
+      "title": "reasoning_effort='none' 不被支持",
+      "priority": 90,
+      "determinism": "strong",
+      "when": {
+        "all": [
+          "reasoning"
+        ],
+        "any": [
+          "none",
+          "not supported",
+          "does not support",
+          "invalid"
+        ]
+      },
+      "positionLayer": "参数映射与转译",
+      "responsibilityLayer": "客户参数",
+      "cause": "reasoning_effort 的合法取值因模型而异：有的只接受 low/medium/high，有的额外支持 minimal，'none' 常被当成非法值。",
+      "customerCause": "reasoning_effort 的取值 'none' 不被当前模型接受。",
+      "customerFix": "删掉该字段（默认就是不开推理），或改成模型支持的取值（low/medium/high）；想彻底关推理要看该模型是否有 thinking 开关。",
+      "internalAction": "对照模型文档的枚举值；若平台文档写了 'none' 但实际不支持，修文档。"
+    },
+    {
+      "id": "txt-thinking",
+      "group": "文本",
+      "title": "thinking 开关冲突",
+      "priority": 84,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "thinking.enabled",
+          "thinking is enabled",
+          "thinking: enabled",
+          "enable_thinking",
+          "thinking 已开启",
+          "thinking is not supported",
+          "thinking block"
+        ]
+      },
+      "positionLayer": "参数映射与转译",
+      "responsibilityLayer": "双方",
+      "cause": "thinking 相关字段在不同模型/协议里名字和语义不同（thinking.type、enable_thinking、reasoning.effort）。客户按 A 模型写法传，B 模型不认；或该模型不支持关闭/开启。",
+      "customerCause": "thinking 相关参数与当前模型不匹配。",
+      "customerFix": "先不传 thinking 相关字段，用默认行为；需要推理时按该模型文档的字段名传。",
+      "internalAction": "核对平台是否把 thinking 字段做了跨协议映射；缺映射属平台问题。"
+    },
+    {
+      "id": "txt-signature",
+      "group": "文本",
+      "title": "thinking/signature 块无效",
+      "priority": 88,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "invalid 'signature'",
+          "invalid signature",
+          "signature in thinking",
+          "signature` in `thinking",
+          "signature 无效",
+          "invalid signed"
+        ]
+      },
+      "positionLayer": "参数映射与转译",
+      "responsibilityLayer": "双方",
+      "cause": "多轮对话要把上一轮的 thinking/signature 块回传，但签名与「签发它的模型/账号」绑定。上一轮和这一轮落到不同上游账号，或中间经过了复制粘贴/序列化丢字段，签名就对不上。",
+      "customerCause": "多轮对话中的 thinking 签名与当前请求不匹配。",
+      "customerFix": "重新开一轮对话（不要回传旧的 thinking 块）；如果必须保留上下文，只回传普通文本消息，不要回传带 signature 的块。",
+      "internalAction": "查两轮是否命中同一账号（final_account）；若平台做了账号轮询而签名不跨账号，属平台会话保持问题。",
+      "pending": [
+        "上一轮与本轮的 final_account 是否一致"
+      ]
+    },
+    {
+      "id": "txt-context-length",
+      "group": "文本",
+      "title": "上下文超长",
+      "priority": 84,
+      "determinism": "strong",
+      "when": {
+        "any": [
+          "context length",
+          "maximum context",
+          "context_length_exceeded",
+          "too many tokens",
+          "reduce the length",
+          "上下文长度",
+          "token 数超",
+          "input is too long"
+        ]
+      },
+      "positionLayer": "入站校验",
+      "responsibilityLayer": "客户参数",
+      "cause": "输入 token 超过模型上下文窗口。多模态场景要特别注意：图片会按 tile 折算 token，一张高分辨率大图可能顶几千 token，客户按「字数」估算会严重低估。",
+      "customerCause": "输入内容超过了模型可接受的上下文长度。",
+      "customerFix": "删历史轮次、缩短附件、降低图片分辨率；或换长上下文模型。把「字数」换成「token 估算」再算一遍预算。",
+      "internalAction": "给出该模型的窗口大小与当前估算 token；若客户认为没超，检查平台是否把图片 token 重复计算。",
+      "excluded": [
+        "模型能力问题"
+      ]
+    },
+    {
+      "id": "txt-finish-length",
+      "group": "文本",
+      "title": "输出被 max_tokens 截断",
+      "priority": 72,
+      "determinism": "medium",
+      "when": {
+        "all": [
+          "finish_reason"
+        ],
+        "any": [
+          "length"
+        ]
+      },
+      "positionLayer": "上游执行",
+      "responsibilityLayer": "客户参数",
+      "cause": "不是报错，是输出被截断：finish_reason=length 说明达到 max_tokens 上限，客户看到的「回答不完整/JSON 解析失败」往往是这个引起的。",
+      "customerCause": "输出因为达到长度上限被截断了。",
+      "customerFix": "调大 max_tokens，或让模型分段输出；解析 JSON 失败时先看 finish_reason 是不是 length。",
+      "internalAction": "确认平台没有额外压低 max_tokens；若平台默认值小于上游默认值，属平台配置问题。"
+    },
+    {
+      "id": "txt-empty-response",
+      "group": "文本",
+      "title": "返回内容为空",
+      "priority": 70,
+      "determinism": "weak",
+      "when": {
+        "any": [
+          "empty response",
+          "no content",
+          "返回为空",
+          "内容为空",
+          "empty content",
+          "content is empty",
+          "no output"
+        ]
+      },
+      "positionLayer": "回传与组装",
+      "responsibilityLayer": "待确认",
+      "cause": "上游返回 200 但内容为空：可能是模型拒答（安全策略静默拦截）、转译层把 content 数组拼成了空串、或流式 chunk 没被正确聚合。",
+      "customerCause": "服务返回了空的响应内容。",
+      "customerFix": "重试一次并检查 finish_reason 与 usage；如果 usage 有输出 token 而 content 为空，是解析问题，换标准 SDK 试。",
+      "internalAction": "看原始上游 body：有 content 但平台组装丢了 → 平台代码；上游本身为空 → 模型侧。",
+      "pending": [
+        "原始上游返回体是否为空",
+        "finish_reason 与 usage"
+      ]
+    },
+    {
+      "id": "img-inner-ip",
+      "group": "图片",
+      "title": "素材地址是内网/本机",
+      "priority": 92,
+      "determinism": "strong",
+      "when": {
+        "any": [
+          "innerip",
+          "inner ip",
+          "internal ip",
+          "内网地址",
+          "127.0.0.1",
+          "localhost",
+          "192.168.",
+          "10.0.",
+          "172.16."
+        ]
+      },
+      "positionLayer": "素材前置处理",
+      "responsibilityLayer": "客户素材",
+      "cause": "客户传的图片/视频 URL 指向内网或本机地址，平台侧的网络访问不到。平台在拉取素材这一步就失败，请求不会提交到上游。",
+      "customerCause": "素材地址是内网地址，外部服务无法访问。",
+      "customerFix": "换成公网可访问的 URL（带有效期签名也可），或直接 base64 内联；本地调试可先用对象存储传一份。",
+      "internalAction": "确认是客户传参问题，不是平台 DNS 配错；让客户在自己机器外网环境 curl 一次该 URL 验证。",
+      "excluded": [
+        "模型能力问题",
+        "上游审核"
+      ]
+    },
+    {
+      "id": "img-download-fail",
+      "group": "图片",
+      "title": "素材拉取失败",
+      "priority": 86,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "failed to download",
+          "download failed",
+          "unable to fetch",
+          "could not fetch",
+          "图片下载失败",
+          "failed to fetch image",
+          "error downloading",
+          "failed to get image",
+          "url is not accessible"
+        ]
+      },
+      "positionLayer": "素材前置处理",
+      "responsibilityLayer": "待确认",
+      "cause": "平台拉取素材失败。要分两种：URL 本身 4xx（链接过期、防盗链、需要鉴权头）属客户侧；同一 URL 换网络/换时间仍全失败、或多个不同域名都失败，属平台出口网络。",
+      "customerCause": "平台无法读取提供的素材地址。",
+      "customerFix": "确认链接在无登录、无 Referer 限制的情况下能直接下载；用带签名的临时 URL 时注意有效期；不要把需要 Cookie 的页面地址当图片地址。",
+      "internalAction": "用同一 URL 从平台出口 curl 一次，记录状态码与耗时；再换一条出口对比。",
+      "next": [
+        {
+          "action": "让客户在自己浏览器无痕窗口直接打开该素材 URL",
+          "ifSuccess": "能打开 → 让平台从出口侧复测，偏平台网络",
+          "ifFail": "打不开 → 客户侧链接失效/防盗链"
+        }
+      ]
+    },
+    {
+      "id": "img-base64-too-large",
+      "group": "图片",
+      "title": "内联 base64 过大",
+      "priority": 84,
+      "determinism": "medium",
+      "when": {
+        "all": [
+          "base64"
+        ],
+        "any": [
+          "too large",
+          "exceeds",
+          "too big",
+          "过大",
+          "超过",
+          "limit"
+        ]
+      },
+      "positionLayer": "入站校验",
+      "responsibilityLayer": "客户参数",
+      "cause": "base64 内联会让体积膨胀约 33%，一张 4MB 的图变成 5.3MB 文本。多模态 413/超限的高发原因。",
+      "customerCause": "内联的图片数据超过了接口允许的大小。",
+      "customerFix": "改用 URL 引用；必须内联时先压缩（长边 1024、JPEG 质量 80），并确认压缩后 base64 长度仍在限制内。",
+      "internalAction": "如果平台文档写的是「原图大小」而实际校验 base64 长度，属文档/实现不一致，需修正。"
+    },
+    {
+      "id": "img-format",
+      "group": "图片",
+      "title": "图片格式不支持",
+      "priority": 80,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "unsupported image format",
+          "image format",
+          "format is not supported",
+          "不支持的图片格式",
+          "webp",
+          "heic",
+          "bmp",
+          "tiff"
+        ]
+      },
+      "positionLayer": "素材前置处理",
+      "responsibilityLayer": "客户素材",
+      "cause": "上游只吃 png/jpeg/webp 的子集，heic/bmp/tiff 常被拒；也有「扩展名是 jpg 但实际是 webp」的情况（改了后缀没转码）。",
+      "customerCause": "图片格式不在支持范围内。",
+      "customerFix": "转成 PNG 或 JPEG 再传；不要只改文件后缀，要真正转码（可用 ffmpeg/在线工具）。",
+      "internalAction": "让客户提供文件头（前 12 字节）或用 `file` 命令确认真实格式。"
+    },
+    {
+      "id": "img-dimension",
+      "group": "图片",
+      "title": "图片尺寸/比例不合规",
+      "priority": 78,
+      "determinism": "medium",
+      "when": {
+        "all": [
+          "image"
+        ],
+        "any": [
+          "dimension",
+          "resolution",
+          "aspect ratio",
+          "width",
+          "height",
+          "像素",
+          "尺寸",
+          "宽高比"
+        ]
+      },
+      "positionLayer": "素材前置处理",
+      "responsibilityLayer": "客户素材",
+      "cause": "尺寸或宽高比超出上游允许范围（常见：长边 >4096、比例超出 1:4~4:1、小于 64px）。",
+      "customerCause": "图片的尺寸或比例不符合要求。",
+      "customerFix": "按报错里的范围裁剪/缩放；保持原比例缩放，不要强拉变形。",
+      "internalAction": "给出实测的宽高与比例，对照该模型文档的上下限。"
+    },
+    {
+      "id": "img-count",
+      "group": "图片",
+      "title": "图片数量超限",
+      "priority": 76,
+      "determinism": "medium",
+      "when": {
+        "all": [
+          "image"
+        ],
+        "any": [
+          "too many",
+          "maximum number",
+          "最多",
+          "数量",
+          "at most",
+          "limit"
+        ]
+      },
+      "positionLayer": "入站校验",
+      "responsibilityLayer": "客户参数",
+      "cause": "一次请求带的图片数超过模型上限（常见 1/4/8/10 张）。",
+      "customerCause": "一次请求里的图片数量超过了上限。",
+      "customerFix": "分批发送，或把多图合成一张（拼图）；需要跨图理解时改成分轮对话。",
+      "internalAction": "确认平台计数是否把同一张图的多个 tile 当成多张。"
+    },
+    {
+      "id": "img-real-person",
+      "group": "图片",
+      "title": "真人素材审核",
+      "priority": 88,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "real person",
+          "real-person",
+          "may contain real person",
+          "真人",
+          "肖像",
+          "portrait",
+          "face detected",
+          "人脸"
+        ]
+      },
+      "positionLayer": "素材前置处理",
+      "responsibilityLayer": "客户素材",
+      "cause": "图片/视频里出现可识别的真人（公众人物、证件照、人脸特写）会触发真人审核。这条链路常常在本地抽帧送审，失败时上游可能完全没有请求痕迹——所以「查不到上游记录」不能排除审核拦截。",
+      "customerCause": "素材中检测到真人形象，未能通过审核。",
+      "customerFix": "换不含可识别真人的素材；必须用人物时改用授权模特/生成形象，避免公众人物与证件类画面。",
+      "internalAction": "查本地审核日志的帧号与置信度；确认是否平台前置拦截（无上游 request id）。",
+      "excluded": [
+        "模型拒绝生成（无上游痕迹时不能据此排除审核）"
+      ],
+      "pending": [
+        "命中的帧与置信度",
+        "是平台前置审核还是上游审核"
+      ]
+    },
+    {
+      "id": "img-nsfw",
+      "group": "图片",
+      "title": "画面安全策略命中",
+      "priority": 84,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "nsfw",
+          "sexual",
+          "nudity",
+          "explicit",
+          "inappropriate",
+          "敏感",
+          "色情",
+          "低俗",
+          "violence",
+          "血腥"
+        ]
+      },
+      "positionLayer": "素材前置处理",
+      "responsibilityLayer": "客户素材",
+      "cause": "画面级安全策略命中。注意审核是逐帧的：一张多图请求里只要一张命中，整条请求可能都被拒（「部分成功」是另一种情况，见 compose 的范围提示）。",
+      "customerCause": "素材画面未通过安全审核。",
+      "customerFix": "替换命中素材；同一请求里的其他图片先单独发，确认是哪一张的问题。",
+      "internalAction": "逐张/逐帧定位命中项；如果客户认为误判，拿命中帧与置信度复核。"
+    },
+    {
+      "id": "vid-task-failed",
+      "group": "视频",
+      "title": "「Video task failed」兜底文案",
+      "priority": 88,
+      "determinism": "pending",
+      "when": {
+        "any": [
+          "video task failed",
+          "task failed",
+          "视频任务失败",
+          "task status failed",
+          "generation failed",
+          "生成失败"
+        ]
+      },
+      "positionLayer": "回传与组装",
+      "responsibilityLayer": "待确认",
+      "cause": "「Video task failed」是兜底文案，code 为空通常说明这个错误不是上游结构化返回的（上游会带 code/message/Request id），而是某一层用默认构造生成的。**空 code + 无上游 Request id + 有任务 ID** 的组合，优先怀疑失败发生在本地前置环节（下载/探测/审核/转码/能力开关/代码分支），而不是模型拒绝生成。",
+      "customerCause": "视频任务在生成过程中失败了。",
+      "customerFix": "先原样重试一次确认是否稳定；把任务 ID 发给平台，由平台查该任务在哪个环节终止。",
+      "internalAction": "按任务 ID 拉全链路：有没有上游提交记录、有没有上游 task id、审核日志有没有命中、素材探测有没有失败。缺上游痕迹时，把「平台前置」列为第一嫌疑，不要直接回「模型拒绝」。",
+      "excluded": [
+        "模型拒绝生成（在拿到上游 task id 之前不能这么定性）"
+      ],
+      "next": [
+        {
+          "action": "查该任务是否产生上游 task id / 上游 Request id",
+          "ifSuccess": "有 → 失败发生在上游执行，拉上游错误码",
+          "ifFail": "没有 → 失败在平台前置或提交前，逐项查下载/探测/审核/转码"
+        },
+        {
+          "action": "换一个完全不同的素材（不同文件、不同来源）重跑同一参数",
+          "ifSuccess": "成功 → 指向「该素材进不来」，回到素材链路",
+          "ifFail": "仍失败 → 指向参数或能力/账号配置，与素材无关"
+        }
+      ],
+      "pending": [
+        "该任务是否有上游 task id",
+        "审核日志是否命中",
+        "素材探测是否通过"
+      ]
+    },
+    {
+      "id": "vid-reference",
+      "group": "视频",
+      "title": "参考视频/参考图不被支持",
+      "priority": 84,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "reference_video",
+          "reference video",
+          "参考视频",
+          "reference_image",
+          "参考图"
+        ],
+        "none": []
+      },
+      "positionLayer": "参数映射与转译",
+      "responsibilityLayer": "双方",
+      "cause": "参考视频/参考图是模型能力差异最大的一块：有的模型只吃首帧，有的支持参考视频，有的要求走素材库 asset。客户按 A 模型文档传，B 模型不认；也可能是转译层把 video_url 拍平成了字符串。",
+      "customerCause": "当前模型不支持这种参考素材的传入方式。",
+      "customerFix": "确认该模型是否支持参考视频；支持的话按文档用对应字段（reference_video / video_url / asset://），不要混用首帧参数。",
+      "internalAction": "对照上游协议看字段形状：客户按标准协议传、上游也支持但平台转译丢了字段 → 平台问题。",
+      "pending": [
+        "该模型是否原生支持参考视频",
+        "转译后发给上游的字段形状"
+      ]
+    },
+    {
+      "id": "vid-first-last-frame",
+      "group": "视频",
+      "title": "首帧/尾帧参数冲突",
+      "priority": 80,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "first_frame",
+          "last_frame",
+          "首帧",
+          "尾帧",
+          "first frame",
+          "last frame"
+        ]
+      },
+      "positionLayer": "参数映射与转译",
+      "responsibilityLayer": "客户参数",
+      "cause": "首帧与尾帧、或首帧与参考视频常常互斥；也有模型要求两者尺寸/比例一致。",
+      "customerCause": "首帧/尾帧参数的组合方式不被当前模型接受。",
+      "customerFix": "只传首帧先跑通；需要尾帧时确认模型支持且两张图比例一致。",
+      "internalAction": "确认平台是否在转译时同时下了两个互斥参数。"
+    },
+    {
+      "id": "vid-duration",
+      "group": "视频",
+      "title": "时长/分辨率不在支持范围",
+      "priority": 78,
+      "determinism": "medium",
+      "when": {
+        "all": [
+          "duration"
+        ],
+        "any": [
+          "must be",
+          "invalid",
+          "between",
+          "not supported",
+          "超",
+          "范围"
+        ]
+      },
+      "positionLayer": "参数映射与转译",
+      "responsibilityLayer": "客户参数",
+      "cause": "各模型对时长（常见 5s/10s）与分辨率（480p/720p/1080p）的枚举不同，填了不在枚举里的值会被拒。",
+      "customerCause": "请求的时长不在当前模型支持的范围内。",
+      "customerFix": "按该模型文档的枚举值传（如 5 或 10，不要传 6）；分辨率同理。",
+      "internalAction": "确认平台是否做了时长换算（有的上游按帧数计）。"
+    },
+    {
+      "id": "vid-audio",
+      "group": "视频",
+      "title": "音轨/音频不被支持",
+      "priority": 74,
+      "determinism": "medium",
+      "when": {
+        "all": [
+          "audio"
+        ],
+        "any": [
+          "not supported",
+          "invalid",
+          "cannot",
+          "不支持",
+          "unsupported"
+        ]
+      },
+      "positionLayer": "参数映射与转译",
+      "responsibilityLayer": "双方",
+      "cause": "参考视频带音轨、或请求里传了音频参数，而模型是静音生成。部分上游会直接拒绝带音轨的输入，也有平台在抽帧时未剥离音轨导致后续失败。",
+      "customerCause": "当前模型不支持音频相关内容。",
+      "customerFix": "去掉音频参数；参考视频先转成无声版本（ffmpeg -an）再传。",
+      "internalAction": "确认平台转码时是否剥离音轨；未剥离属平台前置处理问题。"
+    },
+    {
+      "id": "vid-asset",
+      "group": "视频",
+      "title": "素材库/asset 引用问题",
+      "priority": 76,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "asset://",
+          "asset id",
+          "asset_id",
+          "素材 id",
+          "素材id",
+          "file id",
+          "file_id"
+        ]
+      },
+      "positionLayer": "素材前置处理",
+      "responsibilityLayer": "待确认",
+      "cause": "asset:// 是平台内部引用，需要先上传拿 id；id 过期、跨账号不可见、或上传未完成都会失败，且这类失败通常不产生上游请求。",
+      "customerCause": "素材引用无效或尚未就绪。",
+      "customerFix": "重新上传并等状态变为可用后再引用；不要跨账号/跨项目复用 asset id。",
+      "internalAction": "查该 asset 的上传状态、归属账号、有效期。",
+      "pending": [
+        "asset 状态与归属"
+      ]
+    },
+    {
+      "id": "tr-image-shape",
+      "group": "转译",
+      "title": "图片字段形状与协议不匹配",
+      "priority": 82,
+      "determinism": "medium",
+      "when": {
+        "all": [
+          "image"
+        ],
+        "any": [
+          "image_url",
+          "input_image",
+          "inline_data"
+        ],
+        "also": [
+          "must be",
+          "expected",
+          "type",
+          "invalid",
+          "not support",
+          "不是对象",
+          "类型"
+        ]
+      },
+      "positionLayer": "参数映射与转译",
+      "responsibilityLayer": "平台代码",
+      "cause": "同一个「图片」在不同协议里形状不同：OpenAI 是 `{\"type\":\"image_url\",\"image_url\":{\"url\":\"...\"}}`，有的协议要 `input_image.image_url` 为字符串，Gemini 是 `inline_data:{mime_type,data}`。客户按 A 协议传、平台按 B 协议转，形状错了就报类型错误。",
+      "customerCause": "图片参数的格式与当前接口要求不一致。",
+      "customerFix": "按当前接口文档的示例传；不确定时先用文档里的 curl 示例跑通再改。",
+      "internalAction": "对比「客户原始 body」与「转译后发给上游的 body」，形状差异就是证据。",
+      "pending": [
+        "转译前后 body 对比"
+      ]
+    },
+    {
+      "id": "tr-type-error",
+      "group": "转译",
+      "title": "字段类型错误",
+      "priority": 74,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "must be an object",
+          "must be a string",
+          "expected string",
+          "unexpected type",
+          "type mismatch",
+          "不是对象",
+          "类型错误",
+          "cannot unmarshal string into"
+        ]
+      },
+      "positionLayer": "参数映射与转译",
+      "responsibilityLayer": "双方",
+      "cause": "类型对不上：字符串传成了对象、数组传成了字符串、数字传成了字符串。多模态里最高发的是 image_url 的 url 字段。",
+      "customerCause": "请求中某个字段的数据类型不正确。",
+      "customerFix": "按文档示例校对每个字段的类型；用 JSON schema 校验一次请求体。",
+      "internalAction": "定位字段后判断是客户传错还是平台转译时改了类型。"
+    },
+    {
+      "id": "aud-format",
+      "group": "音频",
+      "title": "音频格式或编码不支持",
+      "priority": 80,
+      "determinism": "medium",
+      "when": {
+        "all": [
+          "audio"
+        ],
+        "any": [
+          "unsupported",
+          "format",
+          "codec",
+          "sample rate",
+          "采样率",
+          "格式不支持",
+          "解码失败",
+          "decode",
+          "invalid audio"
+        ]
+      },
+      "positionLayer": "素材前置处理",
+      "responsibilityLayer": "客户素材",
+      "cause": "音频在平台前置处理阶段解码失败：容器/编码不在支持列表，或采样率、声道数超出范围。解码是本地行为，上游不会留下任何请求痕迹，所以这类失败通常表现为「任务很快失败、没有上游 id」。",
+      "customerCause": "这段音频的格式或编码当前不支持。",
+      "customerFix": "转成标准格式再传：`ffmpeg -i in.mp3 -ar 16000 -ac 1 out.wav`（16kHz 单声道 wav），或 24kHz mp3。手机录音常见的 amr、微信语音常见的 silk 都需要先转码。",
+      "internalAction": "看前置处理日志里的解码错误和探测到的容器/编码；确认是客户素材本身，还是平台 ffmpeg 缺少对应解码器。",
+      "excluded": [
+        "上游模型拒绝",
+        "账号额度问题"
+      ],
+      "next": [
+        {
+          "action": "用同一个 key 换一段标准 wav 重跑",
+          "ifSuccess": "说明是素材格式问题，定位在客户素材",
+          "ifFail": "说明与格式无关，继续查账号/能力开关"
+        }
+      ],
+      "pending": [
+        "平台侧探测到的实际编码与采样率"
+      ]
+    },
+    {
+      "id": "aud-fetch-fail",
+      "group": "音频",
+      "title": "音频地址拉取不到",
+      "priority": 86,
+      "determinism": "medium",
+      "when": {
+        "all": [
+          "audio"
+        ],
+        "any": [
+          "failed to download",
+          "download failed",
+          "fetch failed",
+          "拉取失败",
+          "下载失败",
+          "无法访问",
+          "connection refused",
+          "timed out",
+          "timeout",
+          "unreachable",
+          "内网",
+          "private ip"
+        ]
+      },
+      "positionLayer": "素材前置处理",
+      "responsibilityLayer": "待确认",
+      "cause": "平台下载音频时失败：地址是内网/本机、需要鉴权、链接过期，或者对端只允许特定 UA/IP。下载发生在平台侧，所以既可能是客户给错了地址，也可能是平台出口网络问题——在没有探测日志前不要直接定责任。",
+      "customerCause": "我们这边没能从你给的地址取到音频文件。",
+      "customerFix": "确认这个链接在公网、浏览器无头模式也能直接打开（不要依赖登录态）；如果是对象存储，检查签名是否过期、是否设了 Referer/UA 白名单；也可以先转成 base64 内联传一次做对照。",
+      "internalAction": "用平台出口 IP 复现一次 curl，看是连通性、鉴权还是签名过期；对照客户给出的 URL 与实际请求 URL 是否一致。",
+      "excluded": [
+        "模型能力问题",
+        "参数写法问题"
+      ],
+      "next": [
+        {
+          "action": "让客户把同一段音频改成 base64 内联再传一次",
+          "ifSuccess": "说明问题只在地址可达性，素材本身没问题",
+          "ifFail": "说明音频本身也有问题，需要分开看"
+        }
+      ],
+      "pending": [
+        "平台出口的实际下载错误码",
+        "客户 URL 的签名有效期"
+      ]
+    },
+    {
+      "id": "aud-duration",
+      "group": "音频",
+      "title": "音频时长超出上限",
+      "priority": 76,
+      "determinism": "medium",
+      "when": {
+        "all": [
+          "audio"
+        ],
+        "any": [
+          "too long",
+          "duration",
+          "时长",
+          "max seconds",
+          "超过限制",
+          "longer than"
+        ]
+      },
+      "positionLayer": "入站校验",
+      "responsibilityLayer": "客户参数",
+      "cause": "音频时长超过该模型上限（ASR 常见 60s/5min 一档，TTS 文本长度另有上限）。这类校验多在入站或前置处理阶段完成，同样不会产生上游请求。",
+      "customerCause": "音频长度超过了当前接口的上限。",
+      "customerFix": "按报错给出的上限切分后分段提交，再按顺序拼接结果；TTS 则把长文本按标点切成多段分别合成。",
+      "internalAction": "确认该模型的真实上限（不同版本不一样），把数值写进报错文案，别只说「太长」。",
+      "excluded": [
+        "素材格式问题"
+      ],
+      "next": [
+        {
+          "action": "截取前 30 秒重跑",
+          "ifSuccess": "确认是时长问题",
+          "ifFail": "说明还有别的限制同时触发"
+        }
+      ]
+    },
+    {
+      "id": "aud-voice",
+      "group": "音频",
+      "title": "音色不存在或未授权",
+      "priority": 80,
+      "determinism": "medium",
+      "when": {
+        "all": [
+          "voice"
+        ],
+        "any": [
+          "not found",
+          "invalid",
+          "不存在",
+          "不支持",
+          "not supported",
+          "unauthorized",
+          "no permission"
+        ]
+      },
+      "positionLayer": "路由与模型映射",
+      "responsibilityLayer": "客户参数",
+      "cause": "音色 ID 拼错，或者这个音色是账号级授权（复刻音色、专属音色）而当前 key 没有开通。平台在参数映射阶段校验，请求不会发到上游。",
+      "customerCause": "指定的音色不存在，或当前账号没有该音色的使用权限。",
+      "customerFix": "先用 /v1/voices 之类的声音列表接口确认可用音色 id，再填进请求；复刻音色确认已完成训练并属于同一个账号。",
+      "internalAction": "确认音色归属账号与授权状态；如果是共享音色，确认平台有没有做账号级隔离。",
+      "excluded": [
+        "模型能力问题"
+      ]
+    },
+    {
+      "id": "aud-no-speech",
+      "group": "音频",
+      "title": "没有识别到有效语音",
+      "priority": 72,
+      "determinism": "weak",
+      "when": {
+        "any": [
+          "no speech",
+          "未检测到语音",
+          "no audio detected",
+          "empty transcript",
+          "silence",
+          "静音",
+          "纯音乐"
+        ]
+      },
+      "positionLayer": "上游执行",
+      "responsibilityLayer": "客户素材",
+      "cause": "上游明确返回「没检测到人声」：音频是静音、纯音乐、采样率过低或人声太小。这是上游的正常结果，不是平台故障。",
+      "customerCause": "这段音频里没有可用于识别的语音内容。",
+      "customerFix": "确认音频不是静音或纯背景音乐；采样率太低（如 8kHz）会明显掉准确率，建议 16kHz 以上；用人声清晰的一段重试。",
+      "internalAction": "如果客户坚持有人声，拿同一段音频在本地跑一次识别做对照，排除转码丢声道。",
+      "excluded": [
+        "平台故障"
+      ]
+    },
+    {
+      "id": "async-task-not-found",
+      "group": "异步",
+      "title": "查不到这个任务",
+      "priority": 84,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "task not found",
+          "task does not exist",
+          "任务不存在",
+          "invalid task id",
+          "task_id not found",
+          "查询不到任务",
+          "no such task"
+        ]
+      },
+      "positionLayer": "路由与模型映射",
+      "responsibilityLayer": "客户参数",
+      "cause": "任务号不属于当前账号/key（最常见：用 A 账号的 key 查 B 账号创建的任务），或者任务号被截断/复制错，也可能是任务已过保留期被清理。",
+      "customerCause": "用当前 key 查不到这个任务。",
+      "customerFix": "用创建任务时的那把 key 查询；核对 task_id 是否完整（注意别把 https:// 后面的路径片段截掉）；超过保留期（通常 24h~7 天）的任务查不到属正常。",
+      "internalAction": "拿 task_id 在后台查它属于哪个账号；确认平台的任务查询接口有没有做跨账号隔离。",
+      "excluded": [
+        "上游生成失败",
+        "额度不足"
+      ],
+      "pending": [
+        "该 task_id 的实际归属账号",
+        "任务的创建时间是否超过保留期"
+      ]
+    },
+    {
+      "id": "async-result-expired",
+      "group": "异步",
+      "title": "结果链接已过期",
+      "priority": 78,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "result expired",
+          "url expired",
+          "link expired",
+          "链接已过期",
+          "下载地址过期",
+          "地址已失效",
+          "expired url"
+        ]
+      },
+      "positionLayer": "回传与组装",
+      "responsibilityLayer": "平台文案",
+      "cause": "结果文件用的是临时签名 URL（常见 24 小时），过期后访问 403/404。任务本身是成功的，别按生成失败处理。",
+      "customerCause": "生成结果是成功的，但下载链接有时效，现在已经过期了。",
+      "customerFix": "生成完成后尽快下载/转存到自己的存储；过期了就重新查询任务获取新链接（不要重复提交生成，会重复计费）。",
+      "internalAction": "确认结果保留时长，并在返回体里把有效期写清楚，避免客户第二天回来查链接。",
+      "excluded": [
+        "生成失败",
+        "上游故障"
+      ]
+    }
+  ]
+}

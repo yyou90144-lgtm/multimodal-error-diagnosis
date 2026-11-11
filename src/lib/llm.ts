@@ -1,0 +1,217 @@
+import type { ExtractedFields, NextStep } from './types';
+import { POSITION_LAYERS, RESPONSIBILITY_LAYERS, RULES } from './match';
+
+/**
+ * 大模型只做两件事：
+ * 1. 从截图/粘贴文本里「抽取字段」（OCR 之外的语义理解）；
+ * 2. 规则完全没命中时，按固定分类法给一个待确认的初步定位。
+ *
+ * 两种输出都必须带证据引用；没有证据就输出 pending。这是硬约束，写在 prompt 里也写在代码里。
+ */
+
+const BASE_URL = (process.env.LLM_BASE_URL || 'https://api.naoshengyun.com').replace(/\/+$/, '');
+const API_KEY = process.env.LLM_API_KEY || '';
+const MODEL = process.env.LLM_MODEL || '';
+const VISION_MODEL = process.env.LLM_VISION_MODEL || MODEL;
+
+export function llmConfigured(): boolean {
+  return Boolean(API_KEY && MODEL);
+}
+
+export interface LLMVerdict {
+  title: string;
+  positionLayer: string;
+  responsibilityLayer: string;
+  cause: string;
+  customerCause: string;
+  customerFix: string;
+  confidence: 'low' | 'medium';
+  next?: NextStep[];
+  pending?: string[];
+}
+
+export interface LLMResult {
+  ok: boolean;
+  model?: string;
+  fields?: Partial<ExtractedFields>;
+  verdict?: LLMVerdict;
+  error?: string;
+}
+
+const TAXONOMY = `位置层（按请求流经顺序）：${POSITION_LAYERS.join(' → ')}
+责任层：${RESPONSIBILITY_LAYERS.join(' / ')}`;
+
+const FIELD_SCHEMA = `{
+  "httpStatus": number|null,
+  "errorCode": string|null,
+  "errorMessage": string|null,
+  "model": string|null,
+  "endpoint": string|null,
+  "taskId": string|null,
+  "requestId": string|null,
+  "user": string|null,
+  "materialForm": "inline"|"url"|"asset"|"none"|"unknown",
+  "modality": "text"|"image-understanding"|"image-generation"|"video-generation"|"audio"|"unknown",
+  "notes": string[]
+}`;
+
+async function chat(messages: unknown[], model: string, timeoutMs = 30000): Promise<string> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${BASE_URL}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${API_KEY}`,
+      },
+      body: JSON.stringify({ model, messages, temperature: 0.1, max_tokens: 1200 }),
+      signal: ctrl.signal,
+    });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`LLM ${res.status}: ${text.slice(0, 300)}`);
+    const json = JSON.parse(text) as { choices?: Array<{ message?: { content?: string } }> };
+    return json.choices?.[0]?.message?.content ?? '';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseJsonLoose(s: string): Record<string, unknown> | null {
+  const cleaned = s.replace(/```(?:json)?/gi, '').trim();
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    return JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+/** 从截图（可多张）里抽字段（vision）或从长文本里抽字段 */
+export async function llmExtract(input: {
+  text?: string;
+  images?: string[];
+  imageDataUrl?: string;
+}): Promise<LLMResult> {
+  if (!llmConfigured()) return { ok: false, error: '未配置 LLM_API_KEY / LLM_MODEL' };
+
+  const images = (input.images ?? (input.imageDataUrl ? [input.imageDataUrl] : [])).filter(
+    (s) => typeof s === 'string' && s.startsWith('data:image/'),
+  );
+
+  const instruction = `你是 API 报错排查助手。请从用户给的内容里抽取以下字段，只输出 JSON，不要解释。
+字段缺失就填 null，不要猜。
+${FIELD_SCHEMA}
+${images.length > 1 ? `这次给了 ${images.length} 张截图，可能是同一次失败的多个界面/多段日志，请当成同一条线索合并抽取：字段取最完整的那个值，不同截图里矛盾的地方写进 notes。` : '如果是截图，先读图上的错误原文。'}
+原文里的模型名、任务 ID、request id 请照抄，不要改写。`;
+
+  const content: unknown[] = [{ type: 'text', text: instruction }];
+  for (const src of images) content.push({ type: 'image_url', image_url: { url: src } });
+  if (input.text) content.push({ type: 'text', text: input.text.slice(0, 6000) });
+
+  try {
+    const model = images.length ? VISION_MODEL : MODEL;
+    const raw = await chat([{ role: 'user', content }], model);
+    const json = parseJsonLoose(raw);
+    if (!json) return { ok: false, error: '模型没有返回合法 JSON', model };
+    return { ok: true, model, fields: normalizeFields(json) };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+function normalizeFields(j: Record<string, unknown>): Partial<ExtractedFields> {
+  const out: Partial<ExtractedFields> = {};
+  const num = (v: unknown) => (typeof v === 'number' ? v : typeof v === 'string' && /^\d{3}$/.test(v) ? Number(v) : undefined);
+  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+
+  const httpStatus = num(j.httpStatus);
+  if (httpStatus) out.httpStatus = httpStatus;
+  const errorCode = str(j.errorCode);
+  if (errorCode) out.errorCode = errorCode;
+  const errorMessage = str(j.errorMessage);
+  if (errorMessage) out.errorMessage = errorMessage;
+  const model = str(j.model);
+  if (model) out.model = model;
+  const endpoint = str(j.endpoint);
+  if (endpoint) out.endpoint = endpoint;
+  const taskId = str(j.taskId);
+  if (taskId) out.taskId = taskId;
+  const requestId = str(j.requestId);
+  if (requestId) out.requestId = requestId;
+  const user = str(j.user);
+  if (user) out.user = user;
+
+  const mf = str(j.materialForm);
+  if (mf && ['inline', 'url', 'asset', 'none', 'unknown'].includes(mf)) out.materialForm = mf as ExtractedFields['materialForm'];
+
+  const mod = str(j.modality);
+  if (mod && ['text', 'image-understanding', 'image-generation', 'video-generation', 'audio', 'unknown'].includes(mod)) {
+    out.modality = mod as ExtractedFields['modality'];
+  }
+
+  if (Array.isArray(j.notes)) out.notes = j.notes.filter((n): n is string => typeof n === 'string').slice(0, 5);
+  return out;
+}
+
+/** 规则未命中时的兜底定位。强制要求引用原文证据，无证据只能 pending。 */
+export async function llmVerdict(text: string): Promise<LLMResult> {
+  if (!llmConfigured()) return { ok: false, error: '未配置 LLM_API_KEY / LLM_MODEL' };
+
+  const ruleIds = RULES.map((r) => `${r.id}: ${r.title}`).join('\n');
+
+  const system = `你是 API 网关的错误诊断助手。你只能基于用户给出的原文判断，不能编造。
+${TAXONOMY}
+
+规则库已经有了这些条目（如果都不符合，请按下面的格式给出你自己的判断）：
+${ruleIds}
+
+硬约束：
+1. 每条结论必须能在原文里找到依据；找不到就输出 "confidence": "low" 并把不确定项放进 pending。
+2. 不允许出现上游渠道的具体名称（如火山、Ark、OpenAI、Anthropic 等），用「上游」代替（这是内部记录，可以写，但不要臆造）。
+3. 状态码不能作为唯一证据。
+4. 如果原文里有 code 为空、无 request id、但有任务 ID 的组合，优先怀疑「平台前置环节」，并在 pending 里写清需要什么证据。
+5. 只输出 JSON：
+{
+  "title": "一句话定性，不超过 24 字",
+  "positionLayer": "${POSITION_LAYERS.join('|')}",
+  "responsibilityLayer": "${RESPONSIBILITY_LAYERS.join('|')}",
+  "cause": "内部原因说明（可以提到上游/平台代码）",
+  "customerCause": "对客原因说明（不出现上游渠道名）",
+  "customerFix": "对客的具体改法",
+  "confidence": "low"|"medium",
+  "next": [{"action":"","ifSuccess":"","ifFail":""}],
+  "pending": ["还缺什么证据"]
+}`;
+
+  try {
+    const raw = await chat(
+      [
+        { role: 'system', content: system },
+        { role: 'user', content: `原文：\n${text.slice(0, 4000)}` },
+      ],
+      MODEL,
+    );
+    const json = parseJsonLoose(raw);
+    if (!json) return { ok: false, error: '模型没有返回合法 JSON', model: MODEL };
+
+    const verdict: LLMVerdict = {
+      title: String(json.title ?? '').slice(0, 40) || '待确认',
+      positionLayer: String(json.positionLayer ?? '待定位'),
+      responsibilityLayer: String(json.responsibilityLayer ?? '待确认'),
+      cause: String(json.cause ?? ''),
+      customerCause: String(json.customerCause ?? ''),
+      customerFix: String(json.customerFix ?? ''),
+      confidence: json.confidence === 'medium' ? 'medium' : 'low',
+      next: Array.isArray(json.next)
+        ? (json.next as NextStep[]).filter((n) => n && typeof n.action === 'string').slice(0, 2)
+        : [],
+      pending: Array.isArray(json.pending) ? (json.pending as string[]).filter((p) => typeof p === 'string') : [],
+    };
+    return { ok: true, model: MODEL, verdict };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}

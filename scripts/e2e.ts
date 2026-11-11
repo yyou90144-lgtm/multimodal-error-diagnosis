@@ -1,0 +1,142 @@
+/**
+ * 端到端冒烟测试：直接调用 route handler 与组件渲染，绕过 next dev/build 的子进程。
+ * 运行：node scripts/run-e2e.js
+ */
+import { POST as analyze } from '@/app/api/analyze/route';
+import { GET as listCases, POST as saveCase } from '@/app/api/cases/route';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import DiagnosisCard from '@/components/DiagnosisCard';
+import ReproPanel from '@/components/ReproPanel';
+import type { Diagnosis } from '@/lib/types';
+
+const samples: { name: string; text: string; fields?: Record<string, unknown> }[] = [
+  {
+    name: 'temperature 400',
+    text: `HTTP/1.1 400 Bad Request\n{"error":{"message":"Unsupported value: 'temperature' does not support 0 with this model. Only the default (1) value is supported.","type":"invalid_request_error","code":"unsupported_value"}}`,
+  },
+  {
+    name: '参考视频 空 code',
+    text: `POST /v1/video/generations 202\n{"task_id":"mtask_9f3c2b1a7d","status":"failed","error":{"code":"","message":"Video task failed"},"created_at":"2026-11-10T22:25:23+08:00","finished_at":"2026-11-10T22:25:41+08:00","model":"seedance-1-0-pro-250528"}`,
+    fields: { model: 'seedance-1-0-pro-250528' },
+  },
+  {
+    name: 'max_tokens 被包成 502',
+    text: `HTTP/1.1 502 Bad Gateway\n{"code":"UPSTREAM_ERROR","message":"Upstream request failed: max_tokens is too large: 65536. This model supports at most 8192 completion tokens.","request_id":"3f8a1c22-77bd-4a0e-9a51-2f0b6d1e8c44"}`,
+  },
+  {
+    name: '413 请求体过大',
+    text: `HTTP/1.1 413 Payload Too Large\n{"error":{"message":"request body too large, max 10MB","type":"invalid_request_error"}}`,
+  },
+  {
+    name: '音频格式不支持',
+    text: `HTTP/1.1 400 Bad Request\n{"error":{"code":"invalid_audio","message":"audio format not supported: silk codec, please convert to wav or mp3"}}`,
+  },
+  {
+    name: '异步任务查不到',
+    text: `GET /v1/video/generations/mtask_7788 404\n{"error":{"code":"task_not_found","message":"task not found"}}`,
+  },
+];
+
+async function callAnalyze(text: string, fields?: Record<string, unknown>) {
+  const req = new Request('http://127.0.0.1:3417/api/analyze', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text, fields }),
+  });
+  const res = await analyze(req as unknown as Parameters<typeof analyze>[0]);
+  const json = (await res.json()) as { diagnosis?: Diagnosis; llmError?: string; error?: string };
+  return { status: res.status, json };
+}
+
+async function main() {
+  let failures = 0;
+  const first: Diagnosis[] = [];
+
+  for (const s of samples) {
+    const { status, json } = await callAnalyze(s.text, s.fields);
+    if (status !== 200 || !json.diagnosis) {
+      failures++;
+      console.log(`✗ ${s.name} → HTTP ${status} ${json.error ?? ''}`);
+      continue;
+    }
+    const d = json.diagnosis;
+    first.push(d);
+    const ok =
+      Boolean(d.title) &&
+      Boolean(d.customerScript.includes('【结论】')) &&
+      Boolean(d.internalNote.includes('定性')) &&
+      d.evidence.length > 0 &&
+      d.nextSteps.length > 0;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? '✓' : '✗'} ${s.name} → [${d.confidence}] ${d.positionLayer} / ${d.responsibilityLayer} :: ${d.title}`,
+    );
+  }
+
+  // 空输入应被拒
+  const empty = await analyze(
+    new Request('http://127.0.0.1:3417/api/analyze', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    }) as unknown as Parameters<typeof analyze>[0],
+  );
+  const emptyOk = empty.status === 400;
+  if (!emptyOk) failures++;
+  console.log(`${emptyOk ? '✓' : '✗'} 空输入 → HTTP ${empty.status}`);
+
+  // 组件渲染
+  if (first[0]) {
+    const html = renderToStaticMarkup(React.createElement(DiagnosisCard, { diagnosis: first[0] }));
+    const ok = html.includes('客户版') && html.includes('下一步') && html.includes('已排除');
+    if (!ok) failures++;
+    console.log(`${ok ? '✓' : '✗'} DiagnosisCard 渲染 → ${html.length} 字符`);
+
+    const reproHtml = renderToStaticMarkup(React.createElement(ReproPanel, { diagnosis: first[0] }));
+    const reproOk = reproHtml.includes('接口地址') && reproHtml.includes('复现要点');
+    if (!reproOk) failures++;
+    console.log(`${reproOk ? '✓' : '✗'} ReproPanel 渲染 → ${reproHtml.length} 字符`);
+  }
+
+  // 案例库接口（未配 Supabase 时应降级为 local 且不报错）
+  const listRes = await listCases();
+  const listJson = (await listRes.json()) as { ok?: boolean; storage?: string; cases?: unknown[] };
+  const listOk = listRes.status === 200;
+  if (!listOk) failures++;
+  console.log(
+    `${listOk ? '✓' : '✗'} GET /api/cases → HTTP ${listRes.status} storage=${listJson.storage ?? '-'} 条数=${listJson.cases?.length ?? 0}`,
+  );
+
+  const saveRes = await saveCase(
+    new Request('http://127.0.0.1:3417/api/cases', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: 'e2e 冒烟用例',
+        modality: 'text',
+        confidence: 'strong',
+        positionLayer: '参数映射与转译',
+        responsibilityLayer: '客户参数',
+        tags: ['e2e'],
+        note: '由 e2e 写入，可删除',
+        rawInput: 'hello',
+        diagnosis: first[0] ?? {},
+      }),
+    }) as unknown as Parameters<typeof saveCase>[0],
+  );
+  const saveJson = (await saveRes.json()) as { ok?: boolean; storage?: string };
+  const saveOk = saveRes.status === 200 && !saveJson.ok === (saveJson.storage === 'local');
+  if (!saveOk) failures++;
+  console.log(
+    `${saveOk ? '✓' : '✗'} POST /api/cases → HTTP ${saveRes.status} ok=${String(saveJson.ok)} storage=${saveJson.storage ?? '-'}`,
+  );
+
+  console.log(failures === 0 ? '\nE2E OK' : `\nE2E FAILED: ${failures}`);
+  if (failures > 0) process.exit(1);
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
