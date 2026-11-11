@@ -26,9 +26,12 @@ export async function POST(req: Request) {
     return Response.json({ ok: false, error: '请求体不是合法 JSON' }, { status: 400 });
   }
 
-  const apiKey = str(body.apiKey, 400);
+  const apiKey = str(body.apiKey, 400) || process.env.LLM_API_KEY || '';
   if (!apiKey) {
-    return Response.json({ ok: false, error: '没有 key：请先到「配置」页填一个可用的 API key' }, { status: 400 });
+    return Response.json(
+      { ok: false, error: '没有 key：去「配置」页填一个，或者让部署方在环境变量里配 LLM_API_KEY' },
+      { status: 400 },
+    );
   }
 
   const baseRaw = str(body.baseUrl, 300) || DEFAULT_BASE;

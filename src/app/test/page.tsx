@@ -125,10 +125,6 @@ export default function TestPage() {
       return;
     }
     const s = loadLLM();
-    if (!s.apiKey) {
-      setError('没有 key：去「配置」页填一个再回来');
-      return;
-    }
     setSending(true);
     setResult(null);
     try {
@@ -204,7 +200,8 @@ export default function TestPage() {
 
       {!ready && (
         <div className="notice warn">
-          还没配 key，发不出去。去 <Link href="/settings">配置</Link> 页填一个可用的 API key（只存在你自己的浏览器里）。
+          你还没填 key。如果部署方在服务端配了 <code>LLM_API_KEY</code>，可以直接发；否则去{' '}
+          <Link href="/settings">配置</Link> 页填一个（只存在你自己的浏览器里）。
         </div>
       )}
 
