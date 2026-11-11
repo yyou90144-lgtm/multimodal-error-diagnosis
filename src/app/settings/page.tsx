@@ -23,6 +23,44 @@ interface TestResult {
   probe?: { ok?: boolean; model?: string; ms?: number; reply?: string; status?: number; error?: string };
 }
 
+interface VisionResult {
+  ok?: boolean;
+  step?: string;
+  model?: string;
+  ms?: number;
+  error?: string;
+  matched?: boolean;
+  read?: { httpStatus?: number | null; model?: string | null; errorMessage?: string | null };
+}
+
+/** 现场画一张「假报错截图」，用来验证视觉模型到底能不能读图——只看 HTTP 200 会被礼貌的拒绝骗过去。 */
+function drawProbeShot(): { dataUrl: string; expect: { model: string; httpStatus: number } } {
+  const expect = { model: 'seedance-1.0-lite', httpStatus: 400 };
+  const canvas = document.createElement('canvas');
+  canvas.width = 640;
+  canvas.height = 240;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return { dataUrl: '', expect };
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#fdecec';
+  ctx.fillRect(16, 16, canvas.width - 32, 74);
+  ctx.strokeStyle = '#e5b4b4';
+  ctx.strokeRect(16, 16, canvas.width - 32, 74);
+  ctx.font = 'bold 26px Consolas, monospace';
+  ctx.fillStyle = '#8c1d1d';
+  ctx.fillText('HTTP 400 Bad Request', 36, 62);
+  ctx.font = '20px Consolas, monospace';
+  ctx.fillStyle = '#1f2937';
+  const lines = [
+    'model: seedance-1.0-lite',
+    'code: InvalidParameter',
+    'message: duration must be 5 or 10',
+  ];
+  lines.forEach((line, i) => ctx.fillText(line, 36, 132 + i * 32));
+  return { dataUrl: canvas.toDataURL('image/png'), expect };
+}
+
 export default function SettingsPage() {
   const [form, setForm] = useState<LLMSettings>(DEFAULT_LLM);
   const [loaded, setLoaded] = useState(false);
@@ -30,6 +68,8 @@ export default function SettingsPage() {
   const [saved, setSaved] = useState(false);
   const [testing, setTesting] = useState(false);
   const [test, setTest] = useState<TestResult | null>(null);
+  const [visionTesting, setVisionTesting] = useState(false);
+  const [visionTest, setVisionTest] = useState<VisionResult | null>(null);
 
   useEffect(() => {
     setForm(loadLLM());
@@ -75,6 +115,24 @@ export default function SettingsPage() {
       setTest({ ok: false, error: e instanceof Error ? e.message : String(e) });
     } finally {
       setTesting(false);
+    }
+  }
+
+  async function onTestVision() {
+    setVisionTesting(true);
+    setVisionTest(null);
+    try {
+      const shot = drawProbeShot();
+      const res = await fetch('/api/llm/test', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...toLLMOverride(form), image: shot.dataUrl, expect: shot.expect }),
+      });
+      setVisionTest((await res.json()) as VisionResult);
+    } catch (e) {
+      setVisionTest({ ok: false, error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setVisionTesting(false);
     }
   }
 
@@ -165,11 +223,45 @@ export default function SettingsPage() {
           <button type="button" className="ghost" onClick={onTest} disabled={testing || !form.apiKey.trim()}>
             {testing ? '测试中…' : '测试连接'}
           </button>
+          <button
+            type="button"
+            className="ghost"
+            onClick={onTestVision}
+            disabled={visionTesting || !form.apiKey.trim()}
+            title="画一张测试截图，看视觉模型能不能真的读出来"
+          >
+            {visionTesting ? '读图中…' : '测一下看图'}
+          </button>
           <button type="button" className="ghost" onClick={onClear}>
             清除
           </button>
           {saved && <span className="muted">已保存在这台浏览器</span>}
         </div>
+
+        {visionTest && (
+          <div className="section" style={{ marginTop: 16 }}>
+            <h3>看图自检</h3>
+            <div className={`notice ${visionTest.matched ? 'info' : visionTest.ok ? 'warn' : 'danger'}`}>
+              {visionTest.matched ? (
+                <>
+                  这张图被读出来了：HTTP {visionTest.read?.httpStatus ?? '-'}、model{' '}
+                  {visionTest.read?.model ?? '-'}（{visionTest.model}，{visionTest.ms}ms）。截图识别可以正常用。
+                </>
+              ) : visionTest.ok ? (
+                <>
+                  {visionTest.error}
+                  <br />
+                  实际读到：HTTP {visionTest.read?.httpStatus ?? '没读出来'}、model {visionTest.read?.model ?? '没读出来'}。
+                  字段对不上通常说明模型看图能力弱或图太模糊，换一个视觉模型再试。
+                </>
+              ) : (
+                <>
+                  读图失败{visionTest.model ? `（试的是 ${visionTest.model}）` : ''}：{visionTest.error}
+                </>
+              )}
+            </div>
+          </div>
+        )}
 
         {test && (
           <div className="section" style={{ marginTop: 16 }}>

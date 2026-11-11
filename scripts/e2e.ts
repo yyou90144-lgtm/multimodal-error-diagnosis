@@ -4,7 +4,7 @@
  */
 import { POST as analyze } from '@/app/api/analyze/route';
 import { GET as listCases, POST as saveCase } from '@/app/api/cases/route';
-import { POST as llmTest } from '@/app/api/llm/test/route';
+import { POST as llmTest, PUT as llmTestPut } from '@/app/api/llm/test/route';
 import { POST as reproRun } from '@/app/api/repro/run/route';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -209,6 +209,30 @@ async function main() {
   const noKeyOk = noKey.status === 400 && noKeyJson.step !== 'models';
   if (!noKeyOk) failures++;
   console.log(`${noKeyOk ? '✓' : '✗'} POST /api/llm/test 缺 key → HTTP ${noKey.status} step=${noKeyJson.step ?? '-'}`);
+
+  const visionNoImage = await llmTestPut(
+    new Request('http://127.0.0.1:3417/api/llm/test', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ apiKey: 'sk-test' }),
+    }) as unknown as Parameters<typeof llmTestPut>[0],
+  );
+  const visionNoImageJson = (await visionNoImage.json()) as { error?: string; step?: string };
+  const visionNoImageOk = visionNoImage.status === 400 && visionNoImageJson.step === 'image';
+  if (!visionNoImageOk) failures++;
+  console.log(`${visionNoImageOk ? '✓' : '✗'} PUT /api/llm/test 没图 → HTTP ${visionNoImage.status} step=${visionNoImageJson.step ?? '-'}`);
+
+  const visionNoKey = await llmTestPut(
+    new Request('http://127.0.0.1:3417/api/llm/test', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ image: 'data:image/png;base64,AAAA' }),
+    }) as unknown as Parameters<typeof llmTestPut>[0],
+  );
+  const visionNoKeyJson = (await visionNoKey.json()) as { step?: string };
+  const visionNoKeyOk = visionNoKey.status === 400 && visionNoKeyJson.step === 'key';
+  if (!visionNoKeyOk) failures++;
+  console.log(`${visionNoKeyOk ? '✓' : '✗'} PUT /api/llm/test 缺 key → HTTP ${visionNoKey.status} step=${visionNoKeyJson.step ?? '-'}`);
 
   const badAnalyze = await analyze(
     new Request('http://127.0.0.1:3417/api/analyze', {

@@ -87,18 +87,32 @@ const TEXT_HINT = /(gpt-4o-mini|gpt-4o|gpt-4\.1|gpt-5|gemini.*flash|gemini|claud
 const NOT_CHAT = /(embed|rerank|tts|whisper|dall|sora|moderation|image-1|seedream|seedance)/i;
 
 async function resolveModel(vision: boolean, o?: LLMOverride): Promise<string> {
+  const list = await resolveModelCandidates(vision, o);
+  if (!list.length) throw new Error('网关没有返回任何可用模型，请显式配置 LLM_MODEL');
+  return list[0];
+}
+
+/**
+ * 视觉模型经常「名字看着像」但根本不支持看图：网关不报错，模型用自然语言回一句
+ * 「我无法查看图片」，于是抽字段失败。所以这里返回一串候选，第一个不听话就换下一个。
+ */
+async function resolveModelCandidates(vision: boolean, o?: LLMOverride): Promise<string[]> {
   const rt = runtimeOf(o);
-  if (vision && rt.visionModel) return rt.visionModel;
-  if (!vision && rt.model) return rt.model;
+  if (vision && rt.visionModel) return [rt.visionModel];
+  if (!vision && rt.model) return [rt.model];
 
   const all = await listModels(o);
   const pool = all.filter((id) => !NOT_CHAT.test(id));
   const light = /mini|flash|lite|small|nano/i;
-  const chosen = vision
-    ? pool.find((id) => VISION_HINT.test(id) && !light.test(id)) || pool.find((id) => VISION_HINT.test(id))
-    : pool.find((id) => TEXT_HINT.test(id)) || pool[0] || all[0];
-  if (!chosen) throw new Error('网关没有返回任何可用模型，请显式配置 LLM_MODEL');
-  return chosen;
+  if (vision) {
+    const strong = pool.filter((id) => VISION_HINT.test(id) && !light.test(id));
+    const weak = pool.filter((id) => VISION_HINT.test(id) && light.test(id));
+    const out = [...strong, ...weak];
+    // 一个都没认出来时别直接放弃：拿前两个当疑似视觉模型试一次，失败也能拿到模型原话
+    return (out.length ? out : pool).slice(0, 3);
+  }
+  const t = pool.filter((id) => TEXT_HINT.test(id));
+  return (t.length ? t : pool).slice(0, 2);
 }
 
 export interface LLMVerdict {
@@ -162,15 +176,31 @@ async function chat(messages: unknown[], model: string, o?: LLMOverride, timeout
 }
 
 function parseJsonLoose(s: string): Record<string, unknown> | null {
-  const cleaned = s.replace(/```(?:json)?/gi, '').trim();
+  const cleaned = s
+    .replace(/```(?:json)?/gi, '')
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .trim();
   const start = cleaned.indexOf('{');
   const end = cleaned.lastIndexOf('}');
   if (start < 0 || end <= start) return null;
-  try {
-    return JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
-  } catch {
-    return null;
+  const body = cleaned.slice(start, end + 1);
+  const attempts = [body, body.replace(/,\s*([}\]])/g, '$1')];
+  for (const a of attempts) {
+    try {
+      return JSON.parse(a) as Record<string, unknown>;
+    } catch {
+      /* 试下一种改写 */
+    }
   }
+  return null;
+}
+
+/** 模型没给 JSON 时，把它到底说了什么带出来——不然只剩「失败」两个字，没法排查 */
+function describeRaw(raw: string): string {
+  const t = raw.replace(/\s+/g, ' ').trim();
+  if (!t) return '返回了空内容';
+  return `它回的是：「${t.slice(0, 180)}${t.length > 180 ? '…' : ''}」`;
 }
 
 /** 从截图（可多张）里抽字段（vision）或从长文本里抽字段 */
@@ -199,11 +229,18 @@ ${images.length > 1 ? `这次给了 ${images.length} 张截图，可能是同一
   if (input.text) content.push({ type: 'text', text: input.text.slice(0, 6000) });
 
   try {
-    const model = await resolveModel(images.length > 0, o);
-    const raw = await chat([{ role: 'user', content }], model, o);
-    const json = parseJsonLoose(raw);
-    if (!json) return { ok: false, error: '模型没有返回合法 JSON', model };
-    return { ok: true, model, fields: normalizeFields(json) };
+    const models = await resolveModelCandidates(images.length > 0, o);
+    const misses: string[] = [];
+    for (const model of models) {
+      const raw = await chat([{ role: 'user', content }], model, o);
+      const json = parseJsonLoose(raw);
+      if (json) return { ok: true, model, fields: normalizeFields(json) };
+      misses.push(`${model} ${describeRaw(raw)}`);
+    }
+    const hint = images.length
+      ? '——多半是它不支持看图。去「配置」页把视觉模型填成一个确定能读图的型号（如 gpt-4o / qwen-vl-max / gemini-2.5-flash）。'
+      : '——检查配置页里的模型名是不是把「对话模型」写成了别的类型。';
+    return { ok: false, error: `没拿到合法 JSON：${misses.join('；')}${hint}`, model: models[0] };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
@@ -274,17 +311,27 @@ ${ruleIds}
 }`;
 
   try {
-    const model = await resolveModel(false, o);
-    const raw = await chat(
-      [
-        { role: 'system', content: system },
-        { role: 'user', content: `原文：\n${text.slice(0, 4000)}` },
-      ],
-      model,
-      o,
-    );
-    const json = parseJsonLoose(raw);
-    if (!json) return { ok: false, error: '模型没有返回合法 JSON', model };
+    const models = await resolveModelCandidates(false, o);
+    const misses: string[] = [];
+    let json: Record<string, unknown> | null = null;
+    let model = models[0];
+    for (const m of models) {
+      const raw = await chat(
+        [
+          { role: 'system', content: system },
+          { role: 'user', content: `原文：\n${text.slice(0, 4000)}` },
+        ],
+        m,
+        o,
+      );
+      json = parseJsonLoose(raw);
+      if (json) {
+        model = m;
+        break;
+      }
+      misses.push(`${m} ${describeRaw(raw)}`);
+    }
+    if (!json) return { ok: false, error: `没拿到合法 JSON：${misses.join('；')}`, model };
 
     const verdict: LLMVerdict = {
       title: String(json.title ?? '').slice(0, 40) || '待确认',
