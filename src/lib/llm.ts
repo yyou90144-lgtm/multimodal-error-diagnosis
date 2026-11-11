@@ -9,49 +9,89 @@ import { POSITION_LAYERS, RESPONSIBILITY_LAYERS, RULES } from './match';
  * 两种输出都必须带证据引用；没有证据就输出 pending。这是硬约束，写在 prompt 里也写在代码里。
  */
 
-const BASE_URL = (process.env.LLM_BASE_URL || 'https://api.naoshengyun.com').replace(/\/+$/, '');
-const API_KEY = process.env.LLM_API_KEY || '';
-const MODEL = process.env.LLM_MODEL || '';
-const VISION_MODEL = process.env.LLM_VISION_MODEL || '';
+const ENV_BASE_URL = (process.env.LLM_BASE_URL || 'https://api.naoshengyun.com').replace(/\/+$/, '');
+const ENV_API_KEY = process.env.LLM_API_KEY || '';
+const ENV_MODEL = process.env.LLM_MODEL || '';
+const ENV_VISION_MODEL = process.env.LLM_VISION_MODEL || '';
 
-export function llmConfigured(): boolean {
-  return Boolean(API_KEY);
+/**
+ * 调用方可以覆盖网关/key/模型：
+ * - 部署者用环境变量（全站共用）；
+ * - 每个使用者在「配置」页填自己的 key，存在他自己浏览器里，随请求带给服务端转发，
+ *   服务端只在这一次请求里用，不落库、不写日志。
+ */
+export interface LLMOverride {
+  baseUrl?: string;
+  apiKey?: string;
+  model?: string;
+  visionModel?: string;
+}
+
+interface RuntimeLLM {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  visionModel: string;
+}
+
+function runtimeOf(o?: LLMOverride): RuntimeLLM {
+  return {
+    baseUrl: (o?.baseUrl?.trim() || ENV_BASE_URL).replace(/\/+$/, ''),
+    apiKey: o?.apiKey?.trim() || ENV_API_KEY,
+    model: o?.model?.trim() || ENV_MODEL,
+    visionModel: o?.visionModel?.trim() || ENV_VISION_MODEL || o?.model?.trim() || ENV_MODEL,
+  };
+}
+
+export function llmConfigured(o?: LLMOverride): boolean {
+  return Boolean(runtimeOf(o).apiKey);
+}
+
+/** 给「测试连接」这类地方用：拿到这一次请求真正会用的网关和 key（含环境变量兜底）。 */
+export function effectiveLLM(o?: LLMOverride): { baseUrl: string; apiKey: string } {
+  const rt = runtimeOf(o);
+  return { baseUrl: rt.baseUrl, apiKey: rt.apiKey };
 }
 
 /**
  * 只配了 key 没配模型名时，问一次网关有哪些模型自己挑。
  * 很多 OpenAI 兼容网关的 /v1/models 是通的，这样用户只填一个 key 就能用。
+ * 缓存按「网关 + key 尾号」区分，避免把 A 的模型列表给 B 用。
  */
-let modelCache: string[] | null = null;
+const modelCache = new Map<string, string[]>();
 
-async function listModels(): Promise<string[]> {
-  if (modelCache) return modelCache;
+export async function listModels(o?: LLMOverride, fresh = false): Promise<string[]> {
+  const rt = runtimeOf(o);
+  const cacheKey = `${rt.baseUrl}|${rt.apiKey.slice(-6)}`;
+  const hit = modelCache.get(cacheKey);
+  if (hit && !fresh) return hit;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 8000);
   try {
-    const res = await fetch(`${BASE_URL}/v1/models`, {
-      headers: { Authorization: `Bearer ${API_KEY}` },
+    const res = await fetch(`${rt.baseUrl}/v1/models`, {
+      headers: { Authorization: `Bearer ${rt.apiKey}` },
       signal: ctrl.signal,
     });
     if (!res.ok) throw new Error(`列模型失败 ${res.status}：${(await res.text()).slice(0, 160)}`);
     const json = (await res.json()) as { data?: Array<{ id?: string }> };
-    modelCache = (json.data ?? []).map((m) => m.id).filter((x): x is string => Boolean(x));
+    const ids = (json.data ?? []).map((m) => m.id).filter((x): x is string => Boolean(x));
+    modelCache.set(cacheKey, ids);
+    return ids;
   } finally {
     clearTimeout(timer);
   }
-  return modelCache;
 }
 
 const VISION_HINT = /(gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-5|vision|gemini|claude|qwen-?vl|glm-4v|doubao-.*vision)/i;
 const TEXT_HINT = /(gpt-4o-mini|gpt-4o|gpt-4\.1|gpt-5|gemini.*flash|gemini|claude|qwen|deepseek|glm|doubao)/i;
 const NOT_CHAT = /(embed|rerank|tts|whisper|dall|sora|moderation|image-1|seedream|seedance)/i;
 
-async function resolveModel(vision: boolean): Promise<string> {
-  if (vision && VISION_MODEL) return VISION_MODEL;
-  if (!vision && MODEL) return MODEL;
-  if (vision && MODEL) return MODEL;
+async function resolveModel(vision: boolean, o?: LLMOverride): Promise<string> {
+  const rt = runtimeOf(o);
+  if (vision && rt.visionModel) return rt.visionModel;
+  if (!vision && rt.model) return rt.model;
 
-  const all = await listModels();
+  const all = await listModels(o);
   const pool = all.filter((id) => !NOT_CHAT.test(id));
   const light = /mini|flash|lite|small|nano/i;
   const chosen = vision
@@ -98,15 +138,16 @@ const FIELD_SCHEMA = `{
   "notes": string[]
 }`;
 
-async function chat(messages: unknown[], model: string, timeoutMs = 30000): Promise<string> {
+async function chat(messages: unknown[], model: string, o?: LLMOverride, timeoutMs = 30000): Promise<string> {
+  const rt = runtimeOf(o);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(`${BASE_URL}/v1/chat/completions`, {
+    const res = await fetch(`${rt.baseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${API_KEY}`,
+        Authorization: `Bearer ${rt.apiKey}`,
       },
       body: JSON.stringify({ model, messages, temperature: 0.1, max_tokens: 1200 }),
       signal: ctrl.signal,
@@ -133,12 +174,15 @@ function parseJsonLoose(s: string): Record<string, unknown> | null {
 }
 
 /** 从截图（可多张）里抽字段（vision）或从长文本里抽字段 */
-export async function llmExtract(input: {
-  text?: string;
-  images?: string[];
-  imageDataUrl?: string;
-}): Promise<LLMResult> {
-  if (!llmConfigured()) return { ok: false, error: '未配置 LLM_API_KEY' };
+export async function llmExtract(
+  input: {
+    text?: string;
+    images?: string[];
+    imageDataUrl?: string;
+  },
+  o?: LLMOverride,
+): Promise<LLMResult> {
+  if (!llmConfigured(o)) return { ok: false, error: '未配置模型 key' };
 
   const images = (input.images ?? (input.imageDataUrl ? [input.imageDataUrl] : [])).filter(
     (s) => typeof s === 'string' && s.startsWith('data:image/'),
@@ -155,8 +199,8 @@ ${images.length > 1 ? `这次给了 ${images.length} 张截图，可能是同一
   if (input.text) content.push({ type: 'text', text: input.text.slice(0, 6000) });
 
   try {
-    const model = await resolveModel(images.length > 0);
-    const raw = await chat([{ role: 'user', content }], model);
+    const model = await resolveModel(images.length > 0, o);
+    const raw = await chat([{ role: 'user', content }], model, o);
     const json = parseJsonLoose(raw);
     if (!json) return { ok: false, error: '模型没有返回合法 JSON', model };
     return { ok: true, model, fields: normalizeFields(json) };
@@ -200,8 +244,8 @@ function normalizeFields(j: Record<string, unknown>): Partial<ExtractedFields> {
 }
 
 /** 规则未命中时的兜底定位。强制要求引用原文证据，无证据只能 pending。 */
-export async function llmVerdict(text: string): Promise<LLMResult> {
-  if (!llmConfigured()) return { ok: false, error: '未配置 LLM_API_KEY' };
+export async function llmVerdict(text: string, o?: LLMOverride): Promise<LLMResult> {
+  if (!llmConfigured(o)) return { ok: false, error: '未配置模型 key' };
 
   const ruleIds = RULES.map((r) => `${r.id}: ${r.title}`).join('\n');
 
@@ -230,13 +274,14 @@ ${ruleIds}
 }`;
 
   try {
-    const model = await resolveModel(false);
+    const model = await resolveModel(false, o);
     const raw = await chat(
       [
         { role: 'system', content: system },
         { role: 'user', content: `原文：\n${text.slice(0, 4000)}` },
       ],
       model,
+      o,
     );
     const json = parseJsonLoose(raw);
     if (!json) return { ok: false, error: '模型没有返回合法 JSON', model };

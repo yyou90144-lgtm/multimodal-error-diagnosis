@@ -4,6 +4,7 @@
  */
 import { POST as analyze } from '@/app/api/analyze/route';
 import { GET as listCases, POST as saveCase } from '@/app/api/cases/route';
+import { POST as llmTest } from '@/app/api/llm/test/route';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import DiagnosisCard from '@/components/DiagnosisCard';
@@ -131,6 +132,57 @@ async function main() {
   console.log(
     `${saveOk ? '✓' : '✗'} POST /api/cases → HTTP ${saveRes.status} ok=${String(saveJson.ok)} storage=${saveJson.storage ?? '-'}`,
   );
+
+  // 「配置」页的三道闸：地址校验、缺 key、analyze 侧同样校验
+  const badUrl = await llmTest(
+    new Request('http://127.0.0.1:3417/api/llm/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ baseUrl: 'http://10.0.0.1/v1', apiKey: 'sk-test' }),
+    }) as unknown as Parameters<typeof llmTest>[0],
+  );
+  const badUrlJson = (await badUrl.json()) as { ok?: boolean; error?: string };
+  const badUrlOk = badUrl.status === 400 && /https|内网/.test(badUrlJson.error ?? '');
+  if (!badUrlOk) failures++;
+  console.log(`${badUrlOk ? '✓' : '✗'} POST /api/llm/test 内网地址 → HTTP ${badUrl.status} ${badUrlJson.error ?? ''}`);
+
+  const noKey = await llmTest(
+    new Request('http://127.0.0.1:3417/api/llm/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ baseUrl: 'https://api.example.com' }),
+    }) as unknown as Parameters<typeof llmTest>[0],
+  );
+  const noKeyJson = (await noKey.json()) as { ok?: boolean; step?: string };
+  const noKeyOk = noKey.status === 400 && noKeyJson.step !== 'models';
+  if (!noKeyOk) failures++;
+  console.log(`${noKeyOk ? '✓' : '✗'} POST /api/llm/test 缺 key → HTTP ${noKey.status} step=${noKeyJson.step ?? '-'}`);
+
+  const badAnalyze = await analyze(
+    new Request('http://127.0.0.1:3417/api/analyze', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'x', llm: { baseUrl: 'http://127.0.0.1:8080' } }),
+    }) as unknown as Parameters<typeof analyze>[0],
+  );
+  const badAnalyzeOk = badAnalyze.status === 400;
+  if (!badAnalyzeOk) failures++;
+  console.log(`${badAnalyzeOk ? '✓' : '✗'} POST /api/analyze 非法 llm.baseUrl → HTTP ${badAnalyze.status}`);
+
+  const withKey = await analyze(
+    new Request('http://127.0.0.1:3417/api/analyze', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        text: '400 Unsupported value: "temperature" does not support 0',
+        llm: { baseUrl: 'https://api.example.com', apiKey: 'sk-test' },
+      }),
+    }) as unknown as Parameters<typeof analyze>[0],
+  );
+  const withKeyJson = (await withKey.json()) as { diagnosis?: Diagnosis };
+  const withKeyOk = withKey.status === 200 && Boolean(withKeyJson.diagnosis?.title);
+  if (!withKeyOk) failures++;
+  console.log(`${withKeyOk ? '✓' : '✗'} POST /api/analyze 带个人 key（规则命中，不应需要网络）→ HTTP ${withKey.status}`);
 
   console.log(failures === 0 ? '\nE2E OK' : `\nE2E FAILED: ${failures}`);
   if (failures > 0) process.exit(1);

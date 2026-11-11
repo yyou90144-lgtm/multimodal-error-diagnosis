@@ -71,6 +71,7 @@ export default function CasesPage() {
         </span>
         <nav>
           <Link href="/">回到诊断台</Link>
+          <Link href="/settings">配置</Link>
         </nav>
       </div>
 

@@ -6,6 +6,8 @@
 
 诊断卡的第三个 tab 是「复现」：把这次失败还原成一个最小可复现请求，出 curl / Python 两版，请求体可以直接改、改完实时重算。原文里如果有客户端当时发的请求体，会优先原样还原；没有才按模态给模板。
 
+站点是给多个人用的：模型 key 由每个使用者在 `/settings` 页自己填，存在他自己浏览器的 localStorage 里，随请求带给服务端转发，服务器不保存。所以部署一份，别人拿自己的 key 就能用。
+
 线上地址：<https://multimodal-error-diagnosis.vercel.app>（Vercel 构建，Supabase 存云端案例库）
 源码仓库：<https://github.com/yyou90144-lgtm/multimodal-error-diagnosis>
 
@@ -13,18 +15,32 @@
 
 ```bash
 npm install
-cp .env.example .env.local     # 至少填 LLM_API_KEY，截图识别才可用
-npm run dev                    # http://localhost:3000
+npm run dev                    # http://localhost:3000 → 右上角「配置」填 key
 ```
 
-没有 `.env.local` 也能跑：纯文本诊断完全不依赖任何外部服务，案例库自动降级到浏览器 localStorage。
+不填 key 也能跑：纯文本诊断完全不依赖任何外部服务，案例库自动降级到浏览器 localStorage。
 
-## 环境变量
+## 配置（`/settings`）
+
+给不是你的使用者用的，所以配置放在网页里，不放在 Vercel 环境变量里：
+
+| 项 | 说明 |
+| --- | --- |
+| 网关地址 | 必须 https，不能指向本机/内网（服务端会拿它发请求，防 SSRF） |
+| API key | 存在浏览器，随请求带给服务端，用完即弃 |
+| 文本模型 / 视觉模型 | 可留空，自动问网关 `/v1/models` 挑（视觉优先非 mini/flash） |
+| 测试连接 | 列模型 + 可选发一次 8 token 的探活，确认模型真能调用 |
+
+同一台电脑共用浏览器的人能看到这个 key，公用机器用完点「清除」。
+
+## 环境变量（可选，只做兜底）
+
+网关上如果有一个人人都能用的 key，可以配在服务端做兜底：使用者自己填了就用他的，没填用环境变量里的。不配也完全正常。
 
 | 变量 | 作用 | 不填的后果 |
 | --- | --- | --- |
 | `LLM_BASE_URL` | OpenAI 兼容网关地址，默认 `https://api.naoshengyun.com` | 用默认值 |
-| `LLM_API_KEY` | 服务端调用模型的 key（只存在服务端，不进浏览器） | 截图识别不可用，未命中时无兜底建议 |
+| `LLM_API_KEY` | 服务端兜底 key（在配置页留空时才用） | 使用者必须自己填 key |
 | `LLM_MODEL` | 文本模型 | 留空时自动问网关 `/v1/models` 挑一个 |
 | `LLM_VISION_MODEL` | 视觉模型，用于识别报错截图 | 留空时自动挑视觉模型（优先非 mini/flash） |
 | `SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_URL` | Supabase 项目地址 | 案例库只存本地 |
@@ -93,8 +109,10 @@ Supabase 建表：把 `supabase/schema.sql` 贴进 SQL Editor 跑一遍即可，
 ## 部署到 Vercel
 
 1. 推到 GitHub，Vercel 里 Import 这个仓库（Root Directory 选 `web/` 如果你把仓库根放在上一层）。
-2. Environment Variables 里填上面那张表。
+2. Environment Variables 里填 Supabase 那几项（模型 key 不用填，使用者自己在 `/settings` 里填）。
 3. Deploy。构建命令默认 `next build` 就行。
+
+只给内部几个人用、不想让每个人各填一个 key 时，再把 `LLM_API_KEY` 配上做兜底；配置页里留空的人会用它。
 
 截图走的是 data URL，Vercel 请求体上限 4.5MB，前端已经自动把长边压到 1600、JPEG 0.85；再大的图请让用户直接粘文字。
 
@@ -136,6 +154,9 @@ src/lib/clues.ts     结构线索（无上游痕迹、4xx 被包成 5xx、部分
 src/lib/compose.ts   把命中项组装成诊断卡（证据/已排除/下一步/范围提示/话术）
 src/lib/redline.ts   客户版话术红线
 src/lib/diagnose.ts  编排：抽取 → 匹配 → 线索 → 组装 → 可选模型兜底
-src/lib/llm.ts       服务端代理模型（截图识别 + 未命中兜底）
-src/app/api/*        两个接口：/api/analyze、/api/cases
+src/lib/llm.ts       服务端代理模型（截图识别 + 未命中兜底），支持请求级 override
+src/lib/llmConfig.ts 浏览器端配置读写（localStorage）
+src/lib/net.ts       网关地址校验（只允许 https，挡内网/本机）
+src/app/api/*        三个接口：/api/analyze、/api/cases、/api/llm/test
+src/app/settings/    配置页（网关 / key / 模型 / 测通）
 ```

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import type { Diagnosis } from '@/lib/types';
+import { hasLLM, loadLLM, toLLMOverride } from '@/lib/llmConfig';
 import DiagnosisCard from '@/components/DiagnosisCard';
 
 const SAMPLES: Array<{ label: string; text: string }> = [
@@ -96,7 +97,13 @@ export default function Home() {
   const [llmError, setLlmError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [over, setOver] = useState(false);
+  const [llmReady, setLlmReady] = useState(true);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  // localStorage 只能在浏览器里读，挂载后再判定，避免服务端渲染不一致
+  useEffect(() => {
+    setLlmReady(hasLLM(loadLLM()));
+  }, []);
 
   async function addImages(files: File[]) {
     const imgs = files.filter((f) => f.type.startsWith('image/'));
@@ -196,6 +203,8 @@ export default function Home() {
         clean[k] = k === 'httpStatus' ? Number(v) : v;
       }
       if (Object.keys(clean).length) payload.fields = clean;
+      const llm = toLLMOverride(loadLLM());
+      if (llm) payload.llm = llm;
 
       const res = await fetch('/api/analyze', {
         method: 'POST',
@@ -224,8 +233,15 @@ export default function Home() {
         <span className="sub">规则优先 · 证据先行 · 大模型只兜底</span>
         <nav>
           <Link href="/cases">案例库</Link>
+          <Link href="/settings">配置</Link>
         </nav>
       </div>
+
+      {!llmReady && (
+        <div className="notice warn" style={{ marginBottom: 12 }}>
+          还没配置模型 key：粘贴文字可以正常诊断；截图识别需要先到 <Link href="/settings">配置</Link> 页填一个自己的 key（只存在这台浏览器）。
+        </div>
+      )}
 
       <div className="grid">
         <div>
