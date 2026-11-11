@@ -4,10 +4,16 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import type { Diagnosis } from '@/lib/types';
 import { DEFAULT_BASE, buildRepro, toCurl, toJson, toPython } from '@/lib/repro';
+import { clearReproAuth, loadReproAuth, saveReproAuth } from '@/lib/reproAuth';
+import type { RetestRequest, RunOutcome } from '@/lib/retest';
 
-const BASE_KEY = 'dqa.repro.base';
+interface Props {
+  diagnosis: Diagnosis;
+  /** 复测跑完后把结果交给诊断台：自动重新分析 + 出对比 */
+  onRetest?: (payload: { run: RunOutcome; request: RetestRequest }) => void;
+}
 
-export default function ReproPanel({ diagnosis: d }: { diagnosis: Diagnosis }) {
+export default function ReproPanel({ diagnosis: d, onRetest }: Props) {
   const initialSpec = useMemo(
     () =>
       buildRepro({
@@ -26,19 +32,26 @@ export default function ReproPanel({ diagnosis: d }: { diagnosis: Diagnosis }) {
   const [kind, setKind] = useState<'curl' | 'python'>('curl');
   const [copied, setCopied] = useState<string | null>(null);
 
+  // 复测专用的 key，和「配置」页的模型 key 分开：打的接口不一定在同一个渠道
+  const [apiKey, setApiKey] = useState('');
+  const [showKey, setShowKey] = useState(false);
+  const [remember, setRemember] = useState(true);
+  const [running, setRunning] = useState(false);
+  const [run, setRun] = useState<RunOutcome | null>(null);
+  const [runError, setRunError] = useState<string | null>(null);
+
   // 换一条诊断就重置成新样本
   useEffect(() => {
     setPath(initialSpec.path);
     setBodyText(toJson(initialSpec.body));
+    setRun(null);
+    setRunError(null);
   }, [initialSpec]);
 
   useEffect(() => {
-    try {
-      const v = localStorage.getItem(BASE_KEY);
-      if (v) setBase(v);
-    } catch {
-      /* 忽略 */
-    }
+    const saved = loadReproAuth();
+    setBase(saved.baseUrl || DEFAULT_BASE);
+    setApiKey(saved.apiKey);
   }, []);
 
   const parsed = useMemo(() => {
@@ -67,12 +80,46 @@ export default function ReproPanel({ diagnosis: d }: { diagnosis: Diagnosis }) {
     }
   }
 
-  function saveBase(v: string) {
-    setBase(v);
+  function persistAuth(nextBase: string, nextKey: string, save: boolean) {
+    if (save) saveReproAuth({ baseUrl: nextBase, apiKey: nextKey });
+  }
+
+  async function runOnce() {
+    setRunError(null);
+    setRun(null);
+    if (!parsed) {
+      setRunError('请求体不是合法 JSON，先修好再复测');
+      return;
+    }
+    if (!apiKey.trim()) {
+      setRunError('复测要用能调这个接口的 key。它和「配置」页里识别截图用的 key 不一定是同一个渠道，所以这里要单独填。');
+      return;
+    }
+    if (remember) persistAuth(base, apiKey, true);
+    setRunning(true);
     try {
-      localStorage.setItem(BASE_KEY, v);
-    } catch {
-      /* 忽略 */
+      const res = await fetch('/api/repro/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          baseUrl: base,
+          apiKey: apiKey.trim(),
+          path,
+          method: 'POST',
+          body: bodyText,
+          timeoutMs: 45000,
+        }),
+      });
+      const json = (await res.json()) as RunOutcome;
+      setRun(json);
+      if (!res.ok && json.error) setRunError(json.error);
+      onRetest?.({ run: json, request: { method: 'POST', base, path } });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setRunError(msg);
+      onRetest?.({ run: { ok: false, error: msg }, request: { method: 'POST', base, path } });
+    } finally {
+      setRunning(false);
     }
   }
 
@@ -83,7 +130,8 @@ export default function ReproPanel({ diagnosis: d }: { diagnosis: Diagnosis }) {
         <div className="repro-url">
           <input
             value={base}
-            onChange={(e) => saveBase(e.target.value)}
+            onChange={(e) => setBase(e.target.value)}
+            onBlur={() => persistAuth(base, apiKey, remember && Boolean(apiKey.trim()))}
             placeholder={DEFAULT_BASE}
             spellCheck={false}
           />
@@ -94,9 +142,41 @@ export default function ReproPanel({ diagnosis: d }: { diagnosis: Diagnosis }) {
             ? '请求体是从你粘的原文里还原的。'
             : '原文里没有找到请求体，下面是按模态给的模板，<…> 换成真实值。'}
         </p>
-        <p className="muted" style={{ marginTop: 4 }}>
-          不想自己敲命令？<Link href="/test">去测试台直接发一次</Link>，响应回来还能一键送进诊断。
-        </p>
+      </div>
+
+      <div className="section">
+        <h3>复测用的 key</h3>
+        <div className="keyrow">
+          <input
+            type={showKey ? 'text' : 'password'}
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            onBlur={() => remember && persistAuth(base, apiKey, Boolean(apiKey.trim()))}
+            placeholder="填能调这个接口的 key"
+            spellCheck={false}
+            autoComplete="off"
+          />
+          <button type="button" className="ghost small" onClick={() => setShowKey((v) => !v)}>
+            {showKey ? '隐藏' : '显示'}
+          </button>
+        </div>
+        <div className="row" style={{ marginTop: 8, gap: 12 }}>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={remember}
+              onChange={(e) => {
+                setRemember(e.target.checked);
+                if (!e.target.checked) clearReproAuth();
+                else persistAuth(base, apiKey, Boolean(apiKey.trim()));
+              }}
+            />
+            记住到这台浏览器
+          </label>
+          <span className="muted">
+            和「配置」页的模型 key 分开存——复测打的是客户的接口，不一定是同一个渠道。
+          </span>
+        </div>
       </div>
 
       <div className="section">
@@ -121,6 +201,27 @@ export default function ReproPanel({ diagnosis: d }: { diagnosis: Diagnosis }) {
       </div>
 
       <div className="section">
+        <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
+          <button className="primary" onClick={runOnce} disabled={running || !parsed}>
+            {running ? '复测中…' : '直接复测'}
+          </button>
+          <span className="muted">会真实调一次接口，产生一条真实请求（可能计费）。</span>
+        </div>
+        {runError && <div className="notice warn">{runError}</div>}
+        {run && (
+          <div className="notice info">
+            {run.ok
+              ? `已复测：HTTP ${run.status}，耗时 ${run.elapsedMs ?? '?'} ms${run.requestId ? `，Request id ${run.requestId}` : '，没有 Request id'}。`
+              : `复测请求失败：${run.error ?? '未知错误'}`}
+            {run && <span> 结果已送到下方，正在用新响应重新分析。</span>}
+          </div>
+        )}
+        <p className="muted" style={{ marginTop: 8 }}>
+          不想一条条填？<Link href="/test">去测试台</Link>，那里能整段改请求体，也能一键送诊断。
+        </p>
+      </div>
+
+      <div className="section">
         <div className="tabs" style={{ borderBottom: 'none', marginBottom: 8 }}>
           <button className={kind === 'curl' ? 'active' : ''} onClick={() => setKind('curl')}>
             curl
@@ -139,7 +240,7 @@ export default function ReproPanel({ diagnosis: d }: { diagnosis: Diagnosis }) {
         </div>
         <pre className="script mono">{snippet || '（请求体不是合法 JSON）'}</pre>
         <p className="muted" style={{ marginTop: 6 }}>
-          `$API_KEY` / `os.environ['API_KEY']` 是占位，别把真 key 写进命令再发出去。
+          `$API_KEY` / `os.environ[&apos;API_KEY&apos;]` 是占位，别把真 key 写进命令再发出去。
         </p>
       </div>
 

@@ -198,3 +198,55 @@ ul.check li::before { content: "✓"; position: absolute; left: 0; color: var(--
 .simdetail { display: inline-block; }
 .simdetail summary { cursor: pointer; font-size: 12px; }
 .simdetail .pre { max-height: 220px; overflow: auto; margin: 6px 0 0; }
+
+/* 复测对比 */
+.retest {
+  margin-top: 12px;
+  border-top: 3px solid var(--accent);
+}
+.facts {
+  margin: 8px 0 12px;
+  padding-left: 18px;
+}
+.facts li {
+  margin: 4px 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.cmp {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.cmp th,
+.cmp td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid #eef0f4;
+  vertical-align: top;
+}
+.cmp thead th {
+  color: #6b7280;
+  font-weight: 500;
+  font-size: 12px;
+}
+.cmp tbody th {
+  font-weight: 500;
+  color: #4b5563;
+  white-space: nowrap;
+}
+.cmp tr.changed td,
+.cmp tr.changed th {
+  background: #fff8e6;
+}
+.cmp .arrow {
+  color: #b45309;
+  margin-left: 6px;
+}
+label.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  white-space: nowrap;
+}

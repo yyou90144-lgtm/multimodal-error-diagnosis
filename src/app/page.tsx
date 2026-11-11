@@ -8,7 +8,9 @@ import { rankCases, type CaseMatch } from '@/lib/caseMatch';
 import { fetchAllCases, invalidateCaseCache } from '@/lib/caseService';
 import { type SavedCase } from '@/lib/store';
 import DiagnosisCard from '@/components/DiagnosisCard';
+import RetestPanel from '@/components/RetestPanel';
 import SimilarCases from '@/components/SimilarCases';
+import { retestText, type RetestRequest, type RunOutcome } from '@/lib/retest';
 import Mark from '@/components/Mark';
 
 const SAMPLES: Array<{ label: string; text: string }> = [
@@ -106,15 +108,51 @@ export default function Home() {
   const [matches, setMatches] = useState<CaseMatch[]>([]);
   const [adopted, setAdopted] = useState<SavedCase | null>(null);
   const [lastQuery, setLastQuery] = useState('');
+  const [retest, setRetest] = useState<{ run: RunOutcome; request: RetestRequest; diagnosis: Diagnosis; at: number } | null>(
+    null,
+  );
   const fileRef = useRef<HTMLInputElement>(null);
 
   function adopt(c: SavedCase) {
     setAdopted(c);
     setDiag(c.diagnosis);
+    setRetest(null);
   }
 
-  async function refreshCases() {
-    invalidateCaseCache();
+  /** 复测跑完：把「新响应」当成一条新报错重新诊断，然后把两次结论摆在一起。 */
+  async function handleRetest(payload: { run: RunOutcome; request: RetestRequest }) {
+    if (!diag) return;
+    const before = diag;
+    const text = retestText(payload.run, payload.request);
+    const keep: Record<string, string | number> = {};
+    const ex = before.extracted;
+    if (ex.model) keep.model = ex.model;
+    if (ex.taskId) keep.taskId = ex.taskId;
+    if (ex.endpoint) keep.endpoint = ex.endpoint;
+    if (ex.modality) keep.modality = ex.modality;
+    if (ex.materialForm) keep.materialForm = ex.materialForm;
+    if (payload.run.status) keep.httpStatus = payload.run.status;
+    if (payload.run.requestId) keep.requestId = payload.run.requestId;
+
+    try {
+      const body: Record<string, unknown> = { text, fields: keep };
+      const llm = toLLMOverride(loadLLM());
+      if (llm) body.llm = llm;
+      const res = await fetch('/api/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const json = (await res.json()) as { diagnosis?: Diagnosis };
+      if (json.diagnosis) {
+        setRetest({ run: payload.run, request: payload.request, diagnosis: json.diagnosis, at: Date.now() });
+      }
+    } catch {
+      /* 复测结果本身已经显示在卡片里，重新分析失败就只保留那一条 */
+    }
+  }
+
+  async function refreshCases() {    invalidateCaseCache();
     const all = await fetchAllCases(true);
     if (lastQuery.trim()) setMatches(rankCases(lastQuery, all, 3));
   }
@@ -457,7 +495,23 @@ export default function Home() {
           )}
           {matches.length > 0 && <SimilarCases matches={matches} onAdopt={adopt} />}
           {diag ? (
-            <DiagnosisCard diagnosis={diag} llmError={llmError} onSaved={refreshCases} />
+            <>
+              <DiagnosisCard diagnosis={diag} llmError={llmError} onSaved={refreshCases} onRetest={handleRetest} />
+              {retest && (
+                <RetestPanel
+                  before={diag}
+                  after={retest.diagnosis}
+                  run={retest.run}
+                  request={retest.request}
+                  at={retest.at}
+                  onAdopt={() => {
+                    setDiag(retest.diagnosis);
+                    setRetest(null);
+                  }}
+                  onDiscard={() => setRetest(null)}
+                />
+              )}
+            </>
           ) : (
             <div className="panel">
               <h2>诊断结果</h2>

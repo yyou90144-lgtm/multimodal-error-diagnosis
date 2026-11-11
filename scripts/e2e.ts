@@ -11,6 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import DiagnosisCard from '@/components/DiagnosisCard';
 import ReproPanel from '@/components/ReproPanel';
 import SimilarCases from '@/components/SimilarCases';
+import RetestPanel from '@/components/RetestPanel';
 import { toCase } from '@/lib/store';
 import type { Diagnosis } from '@/lib/types';
 
@@ -116,6 +117,39 @@ async function main() {
     const simOk = simHtml.includes('高度相似的案例') && simHtml.includes('81') && simHtml.includes('小王') && simHtml.includes('适用条件');
     if (!simOk) failures++;
     console.log(`${simOk ? '✓' : '✗'} SimilarCases 渲染 → ${simHtml.length} 字符`);
+
+    // 复测对比块：结论、对比表、两个决断按钮都要在
+    const afterRetest: Diagnosis = {
+      ...first[0],
+      extracted: { ...first[0].extracted, requestId: '021761234567890abcdef', httpStatus: 502 },
+    };
+    const retestHtml = renderToStaticMarkup(
+      React.createElement(RetestPanel, {
+        before: first[0],
+        after: afterRetest,
+        run: {
+          ok: true,
+          status: 502,
+          statusText: 'Bad Gateway',
+          elapsedMs: 1260,
+          contentType: 'application/json',
+          requestId: '021761234567890abcdef',
+          bodyText: '{"code":"","message":"Video task failed"}',
+        },
+        request: { method: 'POST', base: 'https://api.naoshengyun.com', path: '/v1/video/generations' },
+        at: Date.now(),
+        onAdopt: () => {},
+        onDiscard: () => {},
+      }),
+    );
+    const retestParts = ['复测结果', '以复测结果为准', '丢弃复测结果', '502', '021761234567890abcdef'];
+    const retestOk = retestParts.every((s) => retestHtml.includes(s));
+    if (!retestOk) failures++;
+    console.log(
+      `${retestOk ? '✓' : '✗'} RetestPanel 渲染 → ${retestHtml.length} 字符${
+        retestOk ? '' : `，缺：${retestParts.filter((s) => !retestHtml.includes(s)).join('、')}`
+      }`,
+    );
   }
 
   const runNoKey = await reproRun(

@@ -8,7 +8,7 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "tsc -p tsconfig.test.json && node .test-dist/scripts/regression.js",
+    "test": "tsc -p tsconfig.test.json && node .test-dist/scripts/regression.js && node .test-dist/scripts/check-llm.js && node .test-dist/scripts/check-retest.js",
     "test:e2e": "tsc -p tsconfig.e2e.json && node scripts/run-e2e.js"
   },
   "dependencies": {

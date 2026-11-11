@@ -4,15 +4,17 @@ import { useMemo, useState } from 'react';
 import type { Diagnosis } from '@/lib/types';
 import { CONFIDENCE_LABEL, MODALITY_LABEL, parseTags, saveLocal, toCase, type SavedCase } from '@/lib/store';
 import ReproPanel from './ReproPanel';
+import type { RetestRequest, RunOutcome } from '@/lib/retest';
 
 interface Props {
   diagnosis: Diagnosis;
   llmError?: string | null;
   onSaved?: () => void;
+  onRetest?: (payload: { run: RunOutcome; request: RetestRequest }) => void;
   compact?: boolean;
 }
 
-export default function DiagnosisCard({ diagnosis: d, llmError, onSaved, compact }: Props) {
+export default function DiagnosisCard({ diagnosis: d, llmError, onSaved, onRetest, compact }: Props) {
   const [tab, setTab] = useState<'customer' | 'internal' | 'repro'>('customer');
   const [copied, setCopied] = useState<string | null>(null);
   const [showSave, setShowSave] = useState(false);
@@ -108,7 +110,7 @@ export default function DiagnosisCard({ diagnosis: d, llmError, onSaved, compact
       </div>
 
       {tab === 'repro' ? (
-        <ReproPanel diagnosis={d} />
+        <ReproPanel diagnosis={d} onRetest={onRetest} />
       ) : (
         <pre className={`script ${tab === 'internal' ? 'mono' : ''}`}>{script}</pre>
       )}

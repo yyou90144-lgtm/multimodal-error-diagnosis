@@ -5,6 +5,7 @@ import Link from 'next/link';
 import DiagnosisCard from '@/components/DiagnosisCard';
 import Mark from '@/components/Mark';
 import { hasLLM, loadLLM, toLLMOverride } from '@/lib/llmConfig';
+import { clearDraft, draftAge, loadDraft, saveDraft } from '@/lib/draft';
 import { toCurl } from '@/lib/repro';
 import type { Diagnosis } from '@/lib/types';
 
@@ -79,14 +80,46 @@ export default function TestPage() {
   const [diag, setDiag] = useState<Diagnosis | null>(null);
   const [diagError, setDiagError] = useState<string | null>(null);
   const [diagnosing, setDiagnosing] = useState(false);
+  const [restoredAt, setRestoredAt] = useState<number | null>(null);
 
   useEffect(() => {
     const s = loadLLM();
     setReady(hasLLM(s));
     setBase(s.baseUrl);
+
+    // 先看有没有 24 小时内的草稿：点一下导航 / 刷新一下就清空，是之前最烦的事
+    const draft = loadDraft();
+    if (draft) {
+      setPreset((PRESETS[draft.preset as PresetKey] ? draft.preset : 'text') as PresetKey);
+      setPath(draft.path);
+      setModel(draft.model);
+      setBodyText(draft.body);
+      setRestoredAt(draft.savedAt);
+      if (draft.response) {
+        setResult({ ok: true, status: draft.status, bodyText: draft.response });
+      }
+      return;
+    }
+
     setModel(s.model || '');
     setBodyText(JSON.stringify(PRESETS.text.body(s.model || ''), null, 2));
   }, []);
+
+  // 输入变化就悄悄存一份，500ms 防抖，避免每敲一个字写一次 localStorage
+  useEffect(() => {
+    if (!bodyText.trim()) return;
+    const timer = setTimeout(() => {
+      saveDraft({
+        preset,
+        path,
+        model,
+        body: bodyText,
+        response: result?.bodyText,
+        status: result?.status,
+      });
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [preset, path, model, bodyText, result]);
 
   const bodyOk = useMemo(() => {
     try {
@@ -197,6 +230,22 @@ export default function TestPage() {
           <Link href="/settings">配置</Link>
         </nav>
       </div>
+
+      {restoredAt && (
+        <div className="notice info" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          已恢复 {draftAge(restoredAt)}的草稿（含上次的响应），可以直接接着测。
+          <button
+            type="button"
+            className="ghost small"
+            onClick={() => {
+              clearDraft();
+              setRestoredAt(null);
+            }}
+          >
+            清掉这份草稿
+          </button>
+        </div>
+      )}
 
       {!ready && (
         <div className="notice warn">
