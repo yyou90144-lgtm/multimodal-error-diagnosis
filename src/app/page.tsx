@@ -5,6 +5,7 @@ import Link from 'next/link';
 import type { Diagnosis } from '@/lib/types';
 import { hasLLM, loadLLM, toLLMOverride } from '@/lib/llmConfig';
 import DiagnosisCard from '@/components/DiagnosisCard';
+import Mark from '@/components/Mark';
 
 const SAMPLES: Array<{ label: string; text: string }> = [
   {
@@ -229,7 +230,10 @@ export default function Home() {
   return (
     <main className="shell">
       <div className="topbar">
-        <h1>多模态报错诊断台</h1>
+        <h1>
+          <Mark size={22} />
+          多模态报错诊断台
+        </h1>
         <span className="sub">规则优先 · 证据先行 · 大模型只兜底</span>
         <nav>
           <Link href="/cases">案例库</Link>

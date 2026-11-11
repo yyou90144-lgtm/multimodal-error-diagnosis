@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import DiagnosisCard from '@/components/DiagnosisCard';
+import Mark from '@/components/Mark';
 import {
   CONFIDENCE_LABEL,
   MODALITY_LABEL,
@@ -65,7 +66,10 @@ export default function CasesPage() {
   return (
     <main className="shell">
       <div className="topbar">
-        <h1>案例库</h1>
+        <h1>
+          <Mark size={22} />
+          案例库
+        </h1>
         <span className="sub">
           存「特别问题」：结论被推翻的、客户口径特殊的、待跟进的
         </span>

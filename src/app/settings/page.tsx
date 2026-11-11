@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import Mark from '@/components/Mark';
 import {
   DEFAULT_LLM,
   LLM_STORAGE_KEY,
@@ -82,7 +83,10 @@ export default function SettingsPage() {
   return (
     <main className="shell">
       <div className="topbar">
-        <h1>配置</h1>
+        <h1>
+          <Mark size={22} />
+          配置
+        </h1>
         <span className="sub">用你自己的模型 key，只存在这台浏览器</span>
         <nav>
           <Link href="/">诊断台</Link>
