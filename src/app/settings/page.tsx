@@ -171,8 +171,11 @@ export default function SettingsPage() {
             <h3>测试结果</h3>
             {test.error && (
               <div className="notice danger">
-                {test.step === 'url' ? '地址没通过校验：' : test.step === 'key' ? '缺少 key：' : '出错：'}
-                {test.error}
+                {test.step === 'url'
+                  ? `地址没通过校验：${test.error}`
+                  : test.step === 'key'
+                    ? `${test.error}，先在上面填一个再测试。`
+                    : `出错：${test.error}`}
               </div>
             )}
             {!test.error && (
