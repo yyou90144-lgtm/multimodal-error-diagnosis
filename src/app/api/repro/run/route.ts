@@ -29,7 +29,11 @@ export async function POST(req: Request) {
   const apiKey = str(body.apiKey, 400) || process.env.LLM_API_KEY || '';
   if (!apiKey) {
     return Response.json(
-      { ok: false, error: '没有 key：去「配置」页填一个，或者让部署方在环境变量里配 LLM_API_KEY' },
+      {
+        ok: false,
+        error:
+          '没有 key：「复现」页的复测框里填一个能调这个接口的 key（和「配置」页的模型 key 不是一回事），或者让部署方在环境变量里配 LLM_API_KEY',
+      },
       { status: 400 },
     );
   }
