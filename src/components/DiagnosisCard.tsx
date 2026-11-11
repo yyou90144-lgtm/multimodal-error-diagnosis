@@ -87,7 +87,7 @@ export default function DiagnosisCard({ diagnosis: d, llmError, onSaved, compact
           红线自检（{d.redline.level}）：{d.redline.issues.join('；')}
         </div>
       )}
-      {llmError && <div className="notice warn">大模型兜底未生效：{llmError}</div>}
+      {llmError && <div className="notice warn">{llmError}</div>}
       {d.llm?.used && <div className="notice info">这条结论由大模型兜底生成，置信度已固定为「待确认」，请人工核对后再对外。</div>}
 
       <div className="tabs">
