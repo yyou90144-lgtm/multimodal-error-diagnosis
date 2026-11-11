@@ -6,6 +6,9 @@
 
 诊断卡的第三个 tab 是「复现」：把这次失败还原成一个最小可复现请求，出 curl / Python 两版，请求体可以直接改、改完实时重算。原文里如果有客户端当时发的请求体，会优先原样还原；没有才按模态给模板。
 
+线上地址：<https://multimodal-error-diagnosis.vercel.app>（Vercel 构建，Supabase 存云端案例库）
+源码仓库：<https://github.com/yyou90144-lgtm/multimodal-error-diagnosis>
+
 ## 快速开始
 
 ```bash
