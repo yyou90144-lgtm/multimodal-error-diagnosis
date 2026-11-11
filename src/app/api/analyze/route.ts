@@ -47,7 +47,7 @@ export async function POST(req: Request) {
     if (!llmConfigured()) {
       return Response.json({
         diagnosis,
-        llmError: '未配置 LLM_API_KEY / LLM_MODEL，截图识别不可用；请把报错文字粘贴进来。',
+        llmError: '未配置 LLM_API_KEY，截图识别不可用；请把报错文字粘贴进来。',
       });
     }
     const ex = await llmExtract({ images });
@@ -78,7 +78,7 @@ export async function POST(req: Request) {
     if (!llmConfigured()) {
       llmError =
         llmError ??
-        '规则未命中，且未配置 LLM_API_KEY / LLM_MODEL，无法做模型兜底。当前结论仅为「证据不足」。';
+        '规则未命中，且未配置 LLM_API_KEY，无法做模型兜底。当前结论仅为「证据不足」。';
     } else {
       const v = await llmVerdict(diagnosis.rawInput || text);
       if (v.ok) {

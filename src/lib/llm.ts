@@ -12,10 +12,53 @@ import { POSITION_LAYERS, RESPONSIBILITY_LAYERS, RULES } from './match';
 const BASE_URL = (process.env.LLM_BASE_URL || 'https://api.naoshengyun.com').replace(/\/+$/, '');
 const API_KEY = process.env.LLM_API_KEY || '';
 const MODEL = process.env.LLM_MODEL || '';
-const VISION_MODEL = process.env.LLM_VISION_MODEL || MODEL;
+const VISION_MODEL = process.env.LLM_VISION_MODEL || '';
 
 export function llmConfigured(): boolean {
-  return Boolean(API_KEY && MODEL);
+  return Boolean(API_KEY);
+}
+
+/**
+ * 只配了 key 没配模型名时，问一次网关有哪些模型自己挑。
+ * 很多 OpenAI 兼容网关的 /v1/models 是通的，这样用户只填一个 key 就能用。
+ */
+let modelCache: string[] | null = null;
+
+async function listModels(): Promise<string[]> {
+  if (modelCache) return modelCache;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  try {
+    const res = await fetch(`${BASE_URL}/v1/models`, {
+      headers: { Authorization: `Bearer ${API_KEY}` },
+      signal: ctrl.signal,
+    });
+    if (!res.ok) throw new Error(`列模型失败 ${res.status}：${(await res.text()).slice(0, 160)}`);
+    const json = (await res.json()) as { data?: Array<{ id?: string }> };
+    modelCache = (json.data ?? []).map((m) => m.id).filter((x): x is string => Boolean(x));
+  } finally {
+    clearTimeout(timer);
+  }
+  return modelCache;
+}
+
+const VISION_HINT = /(gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-5|vision|gemini|claude|qwen-?vl|glm-4v|doubao-.*vision)/i;
+const TEXT_HINT = /(gpt-4o-mini|gpt-4o|gpt-4\.1|gpt-5|gemini.*flash|gemini|claude|qwen|deepseek|glm|doubao)/i;
+const NOT_CHAT = /(embed|rerank|tts|whisper|dall|sora|moderation|image-1|seedream|seedance)/i;
+
+async function resolveModel(vision: boolean): Promise<string> {
+  if (vision && VISION_MODEL) return VISION_MODEL;
+  if (!vision && MODEL) return MODEL;
+  if (vision && MODEL) return MODEL;
+
+  const all = await listModels();
+  const pool = all.filter((id) => !NOT_CHAT.test(id));
+  const light = /mini|flash|lite|small|nano/i;
+  const chosen = vision
+    ? pool.find((id) => VISION_HINT.test(id) && !light.test(id)) || pool.find((id) => VISION_HINT.test(id))
+    : pool.find((id) => TEXT_HINT.test(id)) || pool[0] || all[0];
+  if (!chosen) throw new Error('网关没有返回任何可用模型，请显式配置 LLM_MODEL');
+  return chosen;
 }
 
 export interface LLMVerdict {
@@ -95,7 +138,7 @@ export async function llmExtract(input: {
   images?: string[];
   imageDataUrl?: string;
 }): Promise<LLMResult> {
-  if (!llmConfigured()) return { ok: false, error: '未配置 LLM_API_KEY / LLM_MODEL' };
+  if (!llmConfigured()) return { ok: false, error: '未配置 LLM_API_KEY' };
 
   const images = (input.images ?? (input.imageDataUrl ? [input.imageDataUrl] : [])).filter(
     (s) => typeof s === 'string' && s.startsWith('data:image/'),
@@ -112,7 +155,7 @@ ${images.length > 1 ? `这次给了 ${images.length} 张截图，可能是同一
   if (input.text) content.push({ type: 'text', text: input.text.slice(0, 6000) });
 
   try {
-    const model = images.length ? VISION_MODEL : MODEL;
+    const model = await resolveModel(images.length > 0);
     const raw = await chat([{ role: 'user', content }], model);
     const json = parseJsonLoose(raw);
     if (!json) return { ok: false, error: '模型没有返回合法 JSON', model };
@@ -158,7 +201,7 @@ function normalizeFields(j: Record<string, unknown>): Partial<ExtractedFields> {
 
 /** 规则未命中时的兜底定位。强制要求引用原文证据，无证据只能 pending。 */
 export async function llmVerdict(text: string): Promise<LLMResult> {
-  if (!llmConfigured()) return { ok: false, error: '未配置 LLM_API_KEY / LLM_MODEL' };
+  if (!llmConfigured()) return { ok: false, error: '未配置 LLM_API_KEY' };
 
   const ruleIds = RULES.map((r) => `${r.id}: ${r.title}`).join('\n');
 
@@ -187,15 +230,16 @@ ${ruleIds}
 }`;
 
   try {
+    const model = await resolveModel(false);
     const raw = await chat(
       [
         { role: 'system', content: system },
         { role: 'user', content: `原文：\n${text.slice(0, 4000)}` },
       ],
-      MODEL,
+      model,
     );
     const json = parseJsonLoose(raw);
-    if (!json) return { ok: false, error: '模型没有返回合法 JSON', model: MODEL };
+    if (!json) return { ok: false, error: '模型没有返回合法 JSON', model };
 
     const verdict: LLMVerdict = {
       title: String(json.title ?? '').slice(0, 40) || '待确认',
@@ -210,7 +254,7 @@ ${ruleIds}
         : [],
       pending: Array.isArray(json.pending) ? (json.pending as string[]).filter((p) => typeof p === 'string') : [],
     };
-    return { ok: true, model: MODEL, verdict };
+    return { ok: true, model, verdict };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }

@@ -25,8 +25,8 @@ npm run dev                    # http://localhost:3000
 | --- | --- | --- |
 | `LLM_BASE_URL` | OpenAI 兼容网关地址，默认 `https://api.naoshengyun.com` | 用默认值 |
 | `LLM_API_KEY` | 服务端调用模型的 key（只存在服务端，不进浏览器） | 截图识别不可用，未命中时无兜底建议 |
-| `LLM_MODEL` | 文本模型 | 默认即可 |
-| `LLM_VISION_MODEL` | 视觉模型，用于识别报错截图 | 回落到 `LLM_MODEL` |
+| `LLM_MODEL` | 文本模型 | 留空时自动问网关 `/v1/models` 挑一个 |
+| `LLM_VISION_MODEL` | 视觉模型，用于识别报错截图 | 留空时自动挑视觉模型（优先非 mini/flash） |
 | `SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_URL` | Supabase 项目地址 | 案例库只存本地 |
 | `SUPABASE_SERVICE_ROLE_KEY` | 服务端写入用 | —— |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | 浏览器只读用 | —— |
