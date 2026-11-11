@@ -152,7 +152,13 @@ const FIELD_SCHEMA = `{
   "notes": string[]
 }`;
 
-async function chat(messages: unknown[], model: string, o?: LLMOverride, timeoutMs = 30000): Promise<string> {
+async function chat(
+  messages: unknown[],
+  model: string,
+  o?: LLMOverride,
+  timeoutMs = 30000,
+  maxTokens = 1200,
+): Promise<string> {
   const rt = runtimeOf(o);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -163,7 +169,7 @@ async function chat(messages: unknown[], model: string, o?: LLMOverride, timeout
         'Content-Type': 'application/json',
         Authorization: `Bearer ${rt.apiKey}`,
       },
-      body: JSON.stringify({ model, messages, temperature: 0.1, max_tokens: 1200 }),
+      body: JSON.stringify({ model, messages, temperature: 0.1, max_tokens: maxTokens }),
       signal: ctrl.signal,
     });
     const text = await res.text();
@@ -228,22 +234,52 @@ ${images.length > 1 ? `这次给了 ${images.length} 张截图，可能是同一
   for (const src of images) content.push({ type: 'image_url', image_url: { url: src } });
   if (input.text) content.push({ type: 'text', text: input.text.slice(0, 6000) });
 
+  const started = Date.now();
+  // 看图比纯文本慢得多（图要上传、模型要"看"），30 秒会误杀正常请求；但服务端函数上限 60 秒，
+  // 所以给总预算，别让「换模型重试」把时间耗光。
+  const budget = images.length ? 50000 : 40000;
+  const perCall = images.length ? 45000 : 30000;
+
   try {
     const models = await resolveModelCandidates(images.length > 0, o);
     const misses: string[] = [];
     for (const model of models) {
-      const raw = await chat([{ role: 'user', content }], model, o);
+      const left = budget - (Date.now() - started);
+      if (left < 8000) {
+        misses.push(`${model} 没轮到（前面已经用掉 ${Math.round((Date.now() - started) / 1000)} 秒）`);
+        break;
+      }
+      let raw: string;
+      try {
+        raw = await chat([{ role: 'user', content }], model, o, Math.min(perCall, left), 600);
+      } catch (e) {
+        misses.push(`${model} 调用失败：${explainChatError(e)}`);
+        continue;
+      }
       const json = parseJsonLoose(raw);
       if (json) return { ok: true, model, fields: normalizeFields(json) };
       misses.push(`${model} ${describeRaw(raw)}`);
     }
     const hint = images.length
-      ? '——多半是它不支持看图。去「配置」页把视觉模型填成一个确定能读图的型号（如 gpt-4o / qwen-vl-max / gemini-2.5-flash）。'
+      ? '——先去「配置」页点「测一下看图」确认这个模型到底能不能读图；能读图再回来试。'
       : '——检查配置页里的模型名是不是把「对话模型」写成了别的类型。';
-    return { ok: false, error: `没拿到合法 JSON：${misses.join('；')}${hint}`, model: models[0] };
+    return { ok: false, error: `截图没读成：${misses.join('；')}${hint}`, model: models[0] };
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    return { ok: false, error: explainChatError(e) };
   }
+}
+
+/** 超时/连接失败要翻译成人话，否则界面上只剩「This operation was aborted」这种没法排查的东西 */
+function explainChatError(e: unknown): string {
+  const err = e instanceof Error ? e : new Error(String(e));
+  const msg = err.message || String(e);
+  if (err.name === 'AbortError' || /aborted/i.test(msg)) {
+    return '等模型返回超时了（图太大或网关排队都会这样）';
+  }
+  if (/fetch failed|ENOTFOUND|ECONNRESET|EAI_AGAIN/i.test(msg)) {
+    return `连不上网关（${msg.slice(0, 80)}）`;
+  }
+  return msg.slice(0, 200);
 }
 
 function normalizeFields(j: Record<string, unknown>): Partial<ExtractedFields> {
@@ -316,14 +352,22 @@ ${ruleIds}
     let json: Record<string, unknown> | null = null;
     let model = models[0];
     for (const m of models) {
-      const raw = await chat(
-        [
-          { role: 'system', content: system },
-          { role: 'user', content: `原文：\n${text.slice(0, 4000)}` },
-        ],
-        m,
-        o,
-      );
+      let raw = '';
+      try {
+        raw = await chat(
+          [
+            { role: 'system', content: system },
+            { role: 'user', content: `原文：\n${text.slice(0, 4000)}` },
+          ],
+          m,
+          o,
+          30000,
+          800,
+        );
+      } catch (e) {
+        misses.push(`${m} 调用失败：${explainChatError(e)}`);
+        continue;
+      }
       json = parseJsonLoose(raw);
       if (json) {
         model = m;

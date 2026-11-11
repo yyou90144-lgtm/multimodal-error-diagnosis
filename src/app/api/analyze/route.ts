@@ -67,6 +67,7 @@ export async function POST(req: Request) {
 
   let diagnosis: Diagnosis = runDiagnosis({ text, fields });
   let llmError: string | undefined;
+  const startedAt = Date.now();
 
   // 截图里有模型名、任务号这类字段，文字里未必有——所以只要有图就识别一遍。
   // 合并顺序：文字抽出来的 > 手填的 > 截图识别的，OCR 只补空缺，绝不覆盖已有字段。
@@ -100,13 +101,18 @@ export async function POST(req: Request) {
     }
   }
 
-  // 规则完全没结论时才兜底一次
+  // 规则完全没结论时才兜底一次。注意整条请求的 60 秒上限：读图已经用掉大半时不再硬塞一次模型调用，
+  // 否则前端只会看到平台层的超时，反而比"这次没兜底"更难解释。
   const hasContent = Boolean(text.trim()) || Boolean(diagnosis.rawInput.trim());
   if (needsLLM(diagnosis) && hasContent) {
     if (!llmConfigured(llm)) {
       llmError =
         llmError ??
         '规则未命中，且未配置模型 key，无法做模型兜底。当前结论仅为「证据不足」。';
+    } else if (Date.now() - startedAt > 30000) {
+      llmError =
+        llmError ??
+        '截图识别占用时间较长，这次没有再调用模型兜底，当前结论来自规则。可以只粘文字再诊断一次，会快很多。';
     } else {
       const v = await llmVerdict(diagnosis.rawInput || text, llm);
       if (v.ok) {
