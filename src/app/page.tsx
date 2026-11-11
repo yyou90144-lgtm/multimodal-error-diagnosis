@@ -265,6 +265,7 @@ export default function Home() {
         <span className="sub">规则优先 · 证据先行 · 大模型只兜底</span>
         <nav>
           <Link href="/cases">案例库</Link>
+          <Link href="/test">测试台</Link>
           <Link href="/settings">配置</Link>
         </nav>
       </div>

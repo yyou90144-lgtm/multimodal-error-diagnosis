@@ -5,6 +5,7 @@
 import { POST as analyze } from '@/app/api/analyze/route';
 import { GET as listCases, POST as saveCase } from '@/app/api/cases/route';
 import { POST as llmTest } from '@/app/api/llm/test/route';
+import { POST as reproRun } from '@/app/api/repro/run/route';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import DiagnosisCard from '@/components/DiagnosisCard';
@@ -116,6 +117,40 @@ async function main() {
     if (!simOk) failures++;
     console.log(`${simOk ? '✓' : '✗'} SimilarCases 渲染 → ${simHtml.length} 字符`);
   }
+
+  const runNoKey = await reproRun(
+    new Request('http://127.0.0.1:3417/api/repro/run', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: '/v1/chat/completions', body: '{}' }),
+    }),
+  );
+  const runNoKeyJson = (await runNoKey.json()) as { error?: string };
+  const runNoKeyOk = runNoKey.status === 400 && (runNoKeyJson.error ?? '').includes('key');
+  if (!runNoKeyOk) failures++;
+  console.log(`${runNoKeyOk ? '✓' : '✗'} POST /api/repro/run 缺 key → HTTP ${runNoKey.status}`);
+
+  const runBadPath = await reproRun(
+    new Request('http://127.0.0.1:3417/api/repro/run', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ apiKey: 'sk-test', path: '//evil.example.com/x', body: '{}' }),
+    }),
+  );
+  const badPathOk = runBadPath.status === 400;
+  if (!badPathOk) failures++;
+  console.log(`${badPathOk ? '✓' : '✗'} POST /api/repro/run 拒绝跨域路径 → HTTP ${runBadPath.status}`);
+
+  const runPrivate = await reproRun(
+    new Request('http://127.0.0.1:3417/api/repro/run', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ apiKey: 'sk-test', baseUrl: 'https://127.0.0.1.nip.io', path: '/v1/models', body: '{}' }),
+    }),
+  );
+  const privateOk = runPrivate.status === 400;
+  if (!privateOk) failures++;
+  console.log(`${privateOk ? '✓' : '✗'} POST /api/repro/run 拒绝私网地址 → HTTP ${runPrivate.status}`);
 
   // 案例库接口（未配 Supabase 时应降级为 local 且不报错）
   const listRes = await listCases();

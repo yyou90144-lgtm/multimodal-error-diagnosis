@@ -91,6 +91,7 @@ export default function SettingsPage() {
         <nav>
           <Link href="/">诊断台</Link>
           <Link href="/cases">案例库</Link>
+          <Link href="/test">测试台</Link>
         </nav>
       </div>
 

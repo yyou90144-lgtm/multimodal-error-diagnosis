@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import type { Diagnosis } from '@/lib/types';
 import { DEFAULT_BASE, buildRepro, toCurl, toJson, toPython } from '@/lib/repro';
 
@@ -92,6 +93,9 @@ export default function ReproPanel({ diagnosis: d }: { diagnosis: Diagnosis }) {
           {initialSpec.fromOriginal
             ? '请求体是从你粘的原文里还原的。'
             : '原文里没有找到请求体，下面是按模态给的模板，<…> 换成真实值。'}
+        </p>
+        <p className="muted" style={{ marginTop: 4 }}>
+          不想自己敲命令？<Link href="/test">去测试台直接发一次</Link>，响应回来还能一键送进诊断。
         </p>
       </div>
 

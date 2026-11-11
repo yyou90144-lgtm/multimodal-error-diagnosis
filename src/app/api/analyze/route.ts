@@ -1,6 +1,7 @@
 import { applyLLMFallback, needsLLM, runDiagnosis } from '@/lib/diagnose';
 import { llmConfigured, llmExtract, llmVerdict, type LLMOverride } from '@/lib/llm';
 import { checkBaseUrl } from '@/lib/net';
+import { fillMissingFields } from '@/lib/ocr';
 import type { Diagnosis, ExtractedFields } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -67,33 +68,35 @@ export async function POST(req: Request) {
   let diagnosis: Diagnosis = runDiagnosis({ text, fields });
   let llmError: string | undefined;
 
-  // 只有「纯截图」才需要视觉模型抽字段；有文字就以文字为准，避免 OCR 引入新错误
-  if (!text.trim() && images.length) {
+  // 截图里有模型名、任务号这类字段，文字里未必有——所以只要有图就识别一遍。
+  // 合并顺序：文字抽出来的 > 手填的 > 截图识别的，OCR 只补空缺，绝不覆盖已有字段。
+  if (images.length) {
     if (!llmConfigured(llm)) {
-      return Response.json({
-        diagnosis,
-        llmError: '未配置模型 key，截图识别不可用；请把报错文字粘贴进来，或去「配置」页填一个 key。',
-      });
-    }
-    const ex = await llmExtract({ images }, llm);
-    if (ex.ok && ex.fields) {
-      diagnosis = runDiagnosis({ text: '', fields: { ...ex.fields, ...fields } });
-      diagnosis = {
-        ...diagnosis,
-        evidence: [
-          {
-            kind: 'OCR' as const,
-            text:
-              images.length > 1
-                ? `以下字段来自 ${images.length} 张截图识别（模型读取），请对照原图核对；识别错一个字，结论就可能错。`
-                : '以下字段来自截图识别（模型读取），请对照原图核对；识别错一个字，结论就可能错。',
-          },
-          ...diagnosis.evidence,
-        ].slice(0, 9),
-        llm: { used: true, model: ex.model, note: '字段抽取' },
-      };
+      const onlyImage = !text.trim();
+      llmError = onlyImage
+        ? '这张截图没有被识别：没有配置模型 key。去「配置」页填一个 key，或者把图里的报错文字/模型名手抄到下面的补充字段里。'
+        : `这次带了 ${images.length} 张截图，但没配置模型 key，图里的模型名、任务号没被读出来（文字部分的诊断不受影响）。要读图请去「配置」页填 key，或把关键字段手填到补充字段。`;
     } else {
-      llmError = `截图识别失败：${ex.error ?? '未知错误'}`;
+      const ex = await llmExtract({ images }, llm);
+      if (ex.ok && ex.fields) {
+        const { fields: filled, names } = fillMissingFields(diagnosis.extracted, ex.fields, fields);
+        diagnosis = runDiagnosis({ text, fields: { ...filled, ...fields } });
+        diagnosis = {
+          ...diagnosis,
+          evidence: [
+            {
+              kind: 'OCR' as const,
+              text: names.length
+                ? `以下字段是从 ${images.length} 张截图里读出来的：${names.join('、')}。请对照原图核对——识别错一个字，结论就可能错。`
+                : `已看过 ${images.length} 张截图，但图里没有比文字更多的字段（模型读取）。`,
+            },
+            ...diagnosis.evidence,
+          ].slice(0, 9),
+          llm: { used: true, model: ex.model, note: '字段抽取' },
+        };
+      } else {
+        llmError = `截图识别失败：${ex.error ?? '未知错误'}`;
+      }
     }
   }
 

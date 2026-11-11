@@ -6,6 +6,8 @@ import { runDiagnosis } from '../src/lib/diagnose';
 import { buildRepro, toCurl, toPython } from '../src/lib/repro';
 import { rankCases, scoreCase } from '../src/lib/caseMatch';
 import { toCase } from '../src/lib/store';
+import { extract } from '../src/lib/extract';
+import { fillMissingFields } from '../src/lib/ocr';
 import type { Diagnosis } from '../src/lib/types';
 
 interface Case {
@@ -221,6 +223,18 @@ function checkCase(name: string, ok: boolean, detail?: string) {
   const same = toCase(runDiagnosis({ text: raw }), { title: '参考视频失败' });
   const diffModality = { ...same, id: 'y', modality: 'image-generation' };
   checkCase('案例降权·模态不同', scoreCase(raw, same).score - scoreCase(raw, diffModality).score >= 15);
+}
+
+/* ---------- 截图字段合并：OCR 只能补空缺 ---------- */
+{
+  const text = `HTTP/1.1 400 {"error":{"message":"bad param"}} {"model":"gpt-4o"}`;
+  const base = extract(text);
+  const merged = fillMissingFields(base, { model: 'seedance-1.0', taskId: 'mtask_abc' });
+  checkCase('OCR 不覆盖文字里的模型名', merged.fields.model === undefined, JSON.stringify(merged.fields));
+  checkCase('OCR 补上文字里没有的任务号', merged.fields.taskId === 'mtask_abc', JSON.stringify(merged.fields));
+
+  const manual = fillMissingFields(base, { taskId: 'mtask_ocr' }, { taskId: 'mtask_manual' });
+  checkCase('手填字段优先于 OCR', manual.fields.taskId === undefined, JSON.stringify(manual.fields));
 }
 
 console.log(`${reproFail ? `${reproFail} repro failed` : 'repro ok'}`);
