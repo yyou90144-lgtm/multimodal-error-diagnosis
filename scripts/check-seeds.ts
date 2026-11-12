@@ -118,6 +118,19 @@ const q2 = 'HTTP 400 {"error":{"message":"Unsupported value: temperature does no
 const m2 = rankCases(q2, cases, 3);
 ok('无关报错不会被硬塞一条高相似案例', (m2[0]?.score ?? 0) < 62, m2.map((m) => `${m.item.id}:${m.score}`));
 
+const vidFail = runDiagnosis({ text: '{"status":"failed","error":"[VIDEO_TASK_FAILED] Video task failed"}' });
+ok(
+  '视频兜底文案给出「换 Key 交叉验证」这一步',
+  (vidFail.nextSteps ?? []).some((s) => s.action.includes('另一个账号')),
+  (vidFail.nextSteps ?? []).map((s) => s.action),
+);
+ok(
+  '「换 Key」和「换素材」是两个独立的下一步',
+  (vidFail.nextSteps ?? []).some((s) => s.action.includes('素材')) &&
+    (vidFail.nextSteps ?? []).some((s) => s.action.includes('另一个账号')),
+  (vidFail.nextSteps ?? []).map((s) => s.action),
+);
+
 console.log('');
 console.log(`${pass}/${pass + fail} 通过`);
 if (fail > 0) process.exit(1);

@@ -290,7 +290,8 @@ function pendingKey(s: string): string {
 function nextKey(s: string): string {
   const n = sigText(s);
   if (/上游|upstream/.test(n) && /(taskid|requestid|任务id|请求id)/.test(n)) return 'upstream-trace';
-  if (/素材/.test(n) && /(换|另一|不同)/.test(n)) return 'swap-material';
+  // 「换 Key 复跑」里也带「素材」二字，不能被当成「换素材」
+  if (/素材/.test(n) && /(换|另一|不同)/.test(n) && !/key|密钥|账号|apikey/.test(n)) return 'swap-material';
   if (/最小请求/.test(n)) return 'minimal-request';
   if (/分母|同期|同一时间段/.test(n)) return 'denominator';
   return n;
