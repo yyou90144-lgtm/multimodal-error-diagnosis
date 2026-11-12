@@ -53,6 +53,11 @@ function modelFamily(model?: string): string {
   return model.toLowerCase().split(/[-_/:]/)[0];
 }
 
+/** 只留字母数字，用来判断「是不是同一句报错」 */
+function sigText(s?: string): string {
+  return (s ?? '').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '');
+}
+
 export function scoreCase(query: string, c: SavedCase): { score: number; reasons: string[] } {
   const reasons: string[] = [];
   const q = extract(query);
@@ -74,6 +79,19 @@ export function scoreCase(query: string, c: SavedCase): { score: number; reasons
     reasons.push(`同一个错误码 ${qCode}`);
   } else if (!qCode && !kCode && q.taskId && k.taskId) {
     score += 4;
+  }
+
+  // 同一句报错比对上一次「看起来像」可信得多：先去掉标点再比
+  const qMsg = sigText(q.errorMessage);
+  const kMsg = sigText(k.errorMessage);
+  if (qMsg.length >= 8 && kMsg.length >= 8) {
+    if (qMsg === kMsg) {
+      score += 16;
+      reasons.push('报错原文完全一致');
+    } else if (kMsg.includes(qMsg) || qMsg.includes(kMsg)) {
+      score += 10;
+      reasons.push('报错原文高度一致');
+    }
   }
 
   if (q.httpStatus && k.httpStatus && q.httpStatus === k.httpStatus) {

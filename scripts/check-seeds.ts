@@ -1,6 +1,7 @@
 import { seedCases } from '../src/lib/seedCases';
 import { runDiagnosis } from '../src/lib/diagnose';
 import { extract } from '../src/lib/extract';
+import { rankCases } from '../src/lib/caseMatch';
 
 let pass = 0;
 let fail = 0;
@@ -105,6 +106,17 @@ ok(
   d.hits.map((h) => h.ruleId),
 );
 ok('责任层落在客户参数', d.responsibilityLayer === '客户参数', d.responsibilityLayer);
+
+console.log('案例直答：拿真实报错去检索');
+
+const q1 = '{"status":"failed","error":"[VIDEO_TASK_FAILED] Video task failed"}';
+const m1 = rankCases(q1, cases, 3);
+ok('同一段报错能检索到 err-010', m1[0]?.item.id === 'err-010', m1.map((m) => `${m.item.id}:${m.score}`));
+ok('并且分数够高（≥62，可一键采纳）', (m1[0]?.score ?? 0) >= 62, m1[0]?.score);
+
+const q2 = 'HTTP 400 {"error":{"message":"Unsupported value: temperature does not support 0"}}';
+const m2 = rankCases(q2, cases, 3);
+ok('无关报错不会被硬塞一条高相似案例', (m2[0]?.score ?? 0) < 62, m2.map((m) => `${m.item.id}:${m.score}`));
 
 console.log('');
 console.log(`${pass}/${pass + fail} 通过`);
