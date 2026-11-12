@@ -34,7 +34,10 @@ export function extract(raw: string): ExtractedFields {
   }
 
   if (!f.errorCode) {
-    const m = text.match(/"(?:error_?)?code"\s*:\s*"([^"]{1,80})"/i);
+    const m =
+      text.match(/"(?:error_?)?code"\s*:\s*"([^"]{1,80})"/i) ||
+      text.match(/"reason"\s*:\s*"([A-Z][A-Z0-9_]{2,})"/) ||
+      text.match(/\[([A-Z][A-Z0-9_]{5,})\]/);
     if (m && m[1].trim()) f.errorCode = m[1].trim();
   }
 
@@ -45,8 +48,8 @@ export function extract(raw: string): ExtractedFields {
 
   if (!f.model) {
     const m =
-      text.match(/"model"\s*:\s*"([^"]{2,80})"/i) ||
-      text.match(/\bmodel\b\s*[:：=]\s*["']?([A-Za-z0-9._:\/-]{3,60})/i);
+      text.match(/"(?:model|model_id)"\s*:\s*"([^"]{2,80})"/i) ||
+      text.match(/\bmodel(?:_id)?\b\s*[:：=]\s*["']?([A-Za-z0-9._:\/-]{3,60})/i);
     if (m) f.model = m[1].trim();
   }
 
@@ -93,17 +96,57 @@ function fillFromObject(f: ExtractedFields, obj: AnyObj, notes: string[]): void 
   const status = pick(obj, ['status_code', 'statusCode', 'http_status', 'httpStatus']) as number | string | undefined;
   if (status !== undefined && String(status).match(/^[1-5]\d{2}$/)) f.httpStatus = Number(status);
 
+  // 错误码有两种常见信封：{"code":"INS-xxx"} 与 {"code":404,"reason":"MEDIA_TASK_NOT_FOUND"}。
+  // 后者的 code 其实是 HTTP 状态码，真正的业务码在 reason 里，别把 404 当错误码用。
+  const reason = pick(obj, ['reason', 'error.reason', 'data.reason', 'error_code_reason', 'err_reason']);
   const code = pick(obj, ['error.code', 'code', 'errorCode', 'error_code', 'err_code']);
-  if (code !== undefined && String(code).trim() !== '') f.errorCode = String(code).trim();
+  let codeText = code !== undefined && code !== null ? String(code).trim() : '';
+  if (/^[1-5]\d{2}$/.test(codeText)) {
+    if (f.httpStatus === undefined) f.httpStatus = Number(codeText);
+    notes.push(`code=${codeText} 是状态码形式，记进状态码而非错误码`);
+    codeText = '';
+  }
+  if (reason !== undefined && /^[A-Z][A-Z0-9_]{2,}$/.test(String(reason).trim())) {
+    f.errorCode = String(reason).trim();
+    notes.push(`业务码取自 reason 字段：${f.errorCode}`);
+  } else if (codeText) {
+    f.errorCode = codeText;
+  }
 
-  const msg = pick(obj, ['error.message', 'message', 'error.msg', 'msg', 'errorMessage', 'error_description', 'detail']);
-  if (msg !== undefined) f.errorMessage = String(msg).slice(0, 600);
-  else if (Object.keys(errObj).length === 0) notes.push('JSON 里没有 message 字段');
+  let msg = pick(obj, ['error.message', 'message', 'error.msg', 'msg', 'errorMessage', 'error_description', 'detail']);
+  // {"status":"failed","error":"[VIDEO_TASK_FAILED] Video task failed"} 这种 error 是字符串
+  if (msg === undefined && typeof obj.error === 'string') msg = obj.error;
+  if (msg !== undefined) {
+    const text = String(msg).slice(0, 600);
+    f.errorMessage = text;
+    const bracket = text.match(/^\[([A-Z][A-Z0-9_]{3,})\]/);
+    if (bracket && !f.errorCode) {
+      f.errorCode = bracket[1];
+      notes.push(`方括号前缀 ${bracket[1]} 是兜底错误码`);
+    }
+  } else if (Object.keys(errObj).length === 0) notes.push('JSON 里没有 message 字段');
+
+  // 异步任务态
+  const taskStatus = pick(obj, ['data.status', 'status', 'task.status', 'state', 'data.state']);
+  if (taskStatus !== undefined && typeof taskStatus !== 'object') f.taskStatus = String(taskStatus).slice(0, 40);
+  const isFinal = pick(obj, ['data.is_final', 'is_final', 'isFinal', 'final']);
+  if (typeof isFinal === 'boolean') f.isFinal = isFinal;
+
 
   const type = pick(obj, ['error.type', 'type', 'error_type']);
   if (type !== undefined) f.errorType = String(type).slice(0, 80);
 
-  const model = pick(obj, ['model', 'model_name', 'request.model', 'body.model', 'params.model']);
+  // 本平台视频接口用 model_id，并且把参数包在 params 里
+  const model = pick(obj, [
+    'model',
+    'model_name',
+    'model_id',
+    'request.model',
+    'body.model',
+    'params.model',
+    'params.model_id',
+    'data.model_id',
+  ]);
   if (model !== undefined) f.model = String(model);
 
   const user = pick(obj, ['user', 'username', 'user_name', 'customer', 'user_id', 'token.name']);
@@ -139,10 +182,13 @@ function fillFromObject(f: ExtractedFields, obj: AnyObj, notes: string[]): void 
   const bodyLen = pick(obj, ['content_length', 'contentLength', 'body_length', 'request_body_length']);
   if (bodyLen !== undefined && !Number.isNaN(Number(bodyLen))) f.contentChars = Number(bodyLen);
 
-  if (Array.isArray((obj as AnyObj).messages)) {
-    const media = countMedia(obj.messages);
-    if (media > 0) f.imageCount = media;
-  }
+  const mediaRoots = [
+    (obj as AnyObj).messages,
+    (obj as AnyObj).content,
+    ((obj as AnyObj).params as AnyObj | undefined)?.content,
+  ];
+  const media = mediaRoots.reduce<number>((n, root) => n + countMedia(root), 0);
+  if (media > 0) f.imageCount = media;
 }
 
 function findTaskId(obj: unknown, depth = 0): string | undefined {
@@ -163,7 +209,15 @@ function countMedia(messages: unknown): number {
     if (!v || typeof v !== 'object') return;
     if (Array.isArray(v)) return v.forEach(walk);
     const o = v as AnyObj;
-    if (o.type === 'image_url' || o.type === 'input_image' || o.type === 'image' || o.type === 'video_url') n += 1;
+    if (
+      o.type === 'image_url' ||
+      o.type === 'input_image' ||
+      o.type === 'image' ||
+      o.type === 'video_url' ||
+      o.type === 'audio_url'
+    ) {
+      n += 1;
+    }
     Object.values(o).forEach(walk);
   };
   walk(messages);

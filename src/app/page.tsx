@@ -152,7 +152,8 @@ export default function Home() {
     }
   }
 
-  async function refreshCases() {    invalidateCaseCache();
+  async function refreshCases() {
+    invalidateCaseCache();
     const all = await fetchAllCases(true);
     if (lastQuery.trim()) setMatches(rankCases(lastQuery, all, 3));
   }

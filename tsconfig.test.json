@@ -12,5 +12,11 @@
     "rootDir": ".",
     "types": ["node"]
   },
-  "include": ["src/lib/**/*.ts", "scripts/regression.ts", "scripts/check-llm.ts", "scripts/check-retest.ts"]
+  "include": [
+    "src/lib/**/*.ts",
+    "scripts/regression.ts",
+    "scripts/check-llm.ts",
+    "scripts/check-retest.ts",
+    "scripts/check-seeds.ts"
+  ]
 }

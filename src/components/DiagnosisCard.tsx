@@ -12,9 +12,11 @@ interface Props {
   onSaved?: () => void;
   onRetest?: (payload: { run: RunOutcome; request: RetestRequest }) => void;
   compact?: boolean;
+  /** 历史归档案例：话术是按当前规则重新生成的，别直接当原始结论用 */
+  seed?: boolean;
 }
 
-export default function DiagnosisCard({ diagnosis: d, llmError, onSaved, onRetest, compact }: Props) {
+export default function DiagnosisCard({ diagnosis: d, llmError, onSaved, onRetest, compact, seed }: Props) {
   const [tab, setTab] = useState<'customer' | 'internal' | 'repro'>('customer');
   const [copied, setCopied] = useState<string | null>(null);
   const [showSave, setShowSave] = useState(false);
@@ -87,6 +89,11 @@ export default function DiagnosisCard({ diagnosis: d, llmError, onSaved, onRetes
       {d.redline.level !== 'ok' && (
         <div className={`notice ${d.redline.level === 'block' ? 'danger' : 'warn'}`}>
           红线自检（{d.redline.level}）：{d.redline.issues.join('；')}
+        </div>
+      )}
+      {seed && (
+        <div className="notice info">
+          这是历史归档案例：标题与定性是当时人工判断的，下面的话术和证据按当前规则重新生成，对外前请对照案例备注。
         </div>
       )}
       {llmError && <div className="notice warn">{llmError}</div>}

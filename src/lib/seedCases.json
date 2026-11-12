@@ -1,0 +1,249 @@
+[
+  {
+    "id": "err-001",
+    "date": "2026-11-06",
+    "title": "gpt-5.4 / codex-auto-review 稳定 502，换 Key 仍复现",
+    "rawInput": "HTTP 502，响应体：\n\n```json\n{\"error\":{\"message\":\"Upstream service temporatily unavailable\"}}\n```\n\n（实测文案为 `Upstream service temporarily unavailable`，类型字段未返回。）",
+    "vendorRaw": "暂无。尚未取得脑升云网关上游的原始日志或错误码。",
+    "status": "未解决（待供应商侧确认）",
+    "verdict": "draft",
+    "positionLayer": "上游执行",
+    "responsibilityLayer": "上游",
+    "confidence": "medium",
+    "appliesWhen": "同一模型在不同 Key 上都是 502，且响应文案是通用的 Upstream service temporarily unavailable",
+    "tags": [
+      "502",
+      "gpt-5.4",
+      "codex",
+      "上游"
+    ],
+    "owner": "fore4st",
+    "source": "Sub2 平台错误案例库 ERR-001"
+  },
+  {
+    "id": "err-002",
+    "date": "2026-09-28",
+    "title": "「请求模型不属于该分组所在平台」其实是端点用错了",
+    "rawInput": "`POST /v1/chat/completions`，HTTP 400：\n\n```json\n{\"error\":{\"message\":\"请求模型不属于该分组所在平台，请求被拒绝\",\"type\":\"model_not_supported\"}}\n```",
+    "vendorRaw": "",
+    "status": "已解决（认知修正）",
+    "verdict": "confirmed",
+    "positionLayer": "入站校验",
+    "responsibilityLayer": "客户参数",
+    "confidence": "strong",
+    "appliesWhen": "报 model_not_supported 且文案提到「分组」，但 Key 权益正常",
+    "tags": [
+      "端点",
+      "model_not_supported",
+      "认知修正"
+    ],
+    "owner": "fore4st",
+    "source": "Sub2 平台错误案例库 ERR-002"
+  },
+  {
+    "id": "err-003",
+    "date": "2026-09-29",
+    "title": "同一模型在两个 Key 上一个 502 一个 200",
+    "rawInput": "HTTP 502：\n\n```json\n{\"error\":{\"message\":\"Upstream service temporarily unavailable\",\"type\":\"upstream_error\"},\"type\":\"error\"}\n```",
+    "vendorRaw": "暂无。未取得网关上游日志。",
+    "status": "未解决（需平台侧确认 Key 渠道配置）",
+    "verdict": "draft",
+    "positionLayer": "路由与模型映射",
+    "responsibilityLayer": "待确认",
+    "confidence": "medium",
+    "appliesWhen": "claude-haiku-4-5-20251001 这类模型只在一把 Key 上失败，另一把正常",
+    "tags": [
+      "502",
+      "key差异",
+      "渠道"
+    ],
+    "owner": "fore4st",
+    "source": "Sub2 平台错误案例库 ERR-003"
+  },
+  {
+    "id": "err-004",
+    "date": "2026-11-06",
+    "title": "上游容量降载：全零 usage、客户端断开、三连报错",
+    "rawInput": "三条，按时间顺序：\n\n1. `delivered success response with all-zero usage (empty response suspected)`\n2. `status_code=502, Our servers are currently overloaded. Please try again later`\n3. `Post \"https://10000router.com/v1/responses\": context canceled`",
+    "vendorRaw": "第 2 条的文案 `Our servers are currently overloaded. Please try again later`\n来自上游 OpenAI 侧，对应错误码 `server_is_overloaded` 或 `slow_down`。\n`10000router.com` 的上游日志未取得。",
+    "status": "部分已解决（成因已定位到源码；实际部署版本待核对）",
+    "verdict": "confirmed",
+    "positionLayer": "流式转发",
+    "responsibilityLayer": "上游",
+    "confidence": "medium",
+    "appliesWhen": "同时出现 Our servers are currently overloaded、usage 全零、Post ... context canceled",
+    "tags": [
+      "降载",
+      "全零usage",
+      "客户端断开"
+    ],
+    "owner": "fore4st",
+    "source": "Sub2 平台错误案例库 ERR-004"
+  },
+  {
+    "id": "err-005",
+    "date": "2026-11-06",
+    "title": "count_tokens 400「参数解析失败」真因是上游账号凭据失效",
+    "rawInput": "第二批日志（2026-10-20 15:34）比第一批多了上游完整响应体，这是定位根因的关键：\n\n```text\ngateway.count_tokens_forward_failed method=POST path=/v1/messages/count_tokens\nreq=9be11ea2-... client_req=038c4f19-... acc=152 model=claude-opus-5-5\nerror=upstream error: 400 message=参数解析失败\n\ncount_tokens upstream error 400 (account=152 platform=anthropic type=apikey):\n{\"error\":{\"cause\":\"Account invalid\",\"code\":400,\"message\":\"参数解析失败\",\n\"status\":\"INVALID_ARGUMENT\"},\"requestId\":\"1792481683130992c59fedad94d50984965b182f8ec33\",\"result\":null}\n```\n\n15:34 同一分钟内连续 3 次，`req` / `client_req` 各不相同 → 客户端在重试，每次都失败。",
+    "vendorRaw": "",
+    "status": "根因已定位（上游账号 152 凭据失效）；修复待平台执行",
+    "verdict": "confirmed",
+    "positionLayer": "上游执行",
+    "responsibilityLayer": "上游",
+    "confidence": "medium",
+    "appliesWhen": "报参数解析失败，但同一 Key 的对话接口也大面积失败；需要看 error.cause 字段",
+    "tags": [
+      "count_tokens",
+      "cause",
+      "凭据失效",
+      "文案误导"
+    ],
+    "owner": "fore4st",
+    "source": "Sub2 平台错误案例库 ERR-005"
+  },
+  {
+    "id": "err-006",
+    "date": "2026-11-06",
+    "title": "anthropic-beta 未按 provider 过滤，透传 Bedrock 触发 400",
+    "rawInput": "```text\nstatus_code=400, InvokeModelWithResponseStream: operation error Bedrock Runtime:\nInvokeModelWithResponseStream, https response error StatusCode: 400,\nRequestID: c5ec5cca-6879-4a4a-b09f-2dda19a79adc,\nValidationException: Unexpected value(s) `advisor-tool-2026-03-01`,\n`prompt-caching-scope-2026-01-05`, `thinking-token-count-2026-05-13`\nfor the `anthropic-beta` header.\n```",
+    "vendorRaw": "",
+    "status": "根因已定位（源码级复现 4/4 通过）；修复待平台执行",
+    "verdict": "confirmed",
+    "positionLayer": "上游提交",
+    "responsibilityLayer": "平台代码",
+    "confidence": "medium",
+    "appliesWhen": "Claude 走 Bedrock 渠道，请求带 anthropic-beta 头，报 ValidationException",
+    "tags": [
+      "anthropic-beta",
+      "bedrock",
+      "透传"
+    ],
+    "owner": "fore4st",
+    "source": "Sub2 平台错误案例库 ERR-006"
+  },
+  {
+    "id": "err-007",
+    "date": "2026-11-06",
+    "title": "thinking.type=disabled 触发 additionalModelRequestFields 枚举 400",
+    "rawInput": "CC Switch（Codex `/responses` → `claude-opus-5-5`）：\n\n```text\nCC Switch local proxy failed while handling Codex endpoint /responses.\nProvider: claude copy; model: claude-opus-5-5; upstream_status: HTTP 400;\ncause: 模型服务调用失败\n```\n\n平台日志（两个账号，枚举集合不同）：\n\n```text\nacc=35  (1wrouter-cckiro-c)  Invalid additionalModelRequestFields: does not have a value in the enumeration [\"adaptive\", \"between_tools\"]\nacc=152 (京东-opus5.5-C-cc)  Invalid additionalModelRequestFields: does not have a value in the enumeration [\"adaptive\"]\n```",
+    "vendorRaw": "",
+    "status": "根因已定位（黑盒复现 100%，AWS 原始报错取证完成）；修复待平台执行",
+    "verdict": "confirmed",
+    "positionLayer": "参数映射与转译",
+    "responsibilityLayer": "双方",
+    "confidence": "medium",
+    "appliesWhen": "Claude 5.5 系 + thinking 历史回放，报 Invalid additionalModelRequestFields 并给出枚举",
+    "tags": [
+      "thinking",
+      "amrf",
+      "claude-5.5",
+      "枚举"
+    ],
+    "owner": "fore4st",
+    "source": "Sub2 平台错误案例库 ERR-007"
+  },
+  {
+    "id": "err-008",
+    "date": "2026-11-06",
+    "title": "Claude 5.5 / GPT-6 参数契约偏差：非法放行、合法被拒",
+    "rawInput": "客户参数反馈表 · 单行\n模型：claude-sonnet-5-5\n端点：POST /v1/messages\n请求参数：thinking={\"type\":\"between_tools\"}, effort=high\n平台返回：HTTP 400\nmessage: Input tag 'between_tools' found using 'type' does not match any of the expected tags: 'enabled', 'disabled', 'adaptive'\nrequest_id: req_011CV8xT2mQpLbR4nH7kYs\n官方文档：between_tools 对 Sonnet 5.5 合法，应与 adaptive 一样被接受",
+    "vendorRaw": "",
+    "status": "已完成初判，待平台按部署版本修复与复测",
+    "verdict": "confirmed",
+    "positionLayer": "参数映射与转译",
+    "responsibilityLayer": "双方",
+    "confidence": "medium",
+    "appliesWhen": "参数类反馈，200 但参数没生效，或合法参数被 400/502",
+    "tags": [
+      "参数契约",
+      "strict",
+      "claude-5.5",
+      "gpt-6"
+    ],
+    "owner": "fore4st",
+    "source": "Sub2 平台错误案例库 ERR-008"
+  },
+  {
+    "id": "err-009",
+    "date": "2026-11-06",
+    "title": "真人认证会话接口稳定 502，请求已过鉴权",
+    "rawInput": "合法创建真人认证会话请求返回：\n\n```json\n{\n  \"ResponseMetadata\": {\n    \"Error\": {\n      \"Code\": \"InternalError\",\n      \"Message\": \"The service is temporarily unavailable.\"\n    }\n  }\n}\n```\n\nHTTP 状态：`502`",
+    "vendorRaw": "已获得脑生云返回体，但没有上游认证服务的原始响应或内部日志。\n\n当前无法确认是上游服务故障、账号未开通，还是脑生云内部凭据/配置异常。不得把“上游服务故障”写成已确认根因。",
+    "status": "创建接口已恢复；实际活体认证与真人素材闭环待验证",
+    "verdict": "confirmed",
+    "positionLayer": "上游提交",
+    "responsibilityLayer": "待确认",
+    "confidence": "pending",
+    "appliesWhen": "POST /v1/video/liveness-sessions 返回 502 InternalError，而 /v1/models 与 /v1/usage 正常",
+    "tags": [
+      "真人认证",
+      "502",
+      "视频",
+      "能力开关"
+    ],
+    "owner": "fore4st",
+    "source": "Sub2 平台错误案例库 ERR-009"
+  },
+  {
+    "id": "err-010",
+    "date": "2026-11-06",
+    "title": "视频任务只回 [VIDEO_TASK_FAILED]，同请求换 Key 能成功",
+    "rawInput": "客户轮询结果：\n\n```json\n{\n  \"status\": \"failed\",\n  \"error\": \"[VIDEO_TASK_FAILED] Video task failed\"\n}\n```\n\n该结果只有兜底错误码和通用文案，没有上游错误码、上游任务 ID 或失败阶段。",
+    "vendorRaw": "",
+    "status": "完整多模态请求已用测试 KEY 原样复现成功；客户特定任务的上游原因仍未闭环",
+    "verdict": "confirmed",
+    "positionLayer": "素材前置处理",
+    "responsibilityLayer": "待确认",
+    "confidence": "pending",
+    "appliesWhen": "异步视频任务 failed，只有兜底文案，没有上游任务 ID 和失败阶段",
+    "tags": [
+      "seedance",
+      "视频",
+      "兜底文案",
+      "无上游痕迹"
+    ],
+    "owner": "fore4st",
+    "source": "Sub2 平台错误案例库 ERR-010"
+  },
+  {
+    "id": "err-011",
+    "date": "2026-11-06",
+    "title": "Kiro 上游内容过滤拒绝：The selected model cannot continue",
+    "rawInput": "```text\nstatus_code=400, Upstream refused this request (content filtered): The selected model cannot continue this conversation. Please select a different model, or start a new conversation, or rewind the current conversation to an earlier point and try a different approach.\n```",
+    "vendorRaw": "",
+    "status": "上游拒绝层已确认；具体过滤分类待补证",
+    "verdict": "confirmed",
+    "positionLayer": "上游执行",
+    "responsibilityLayer": "上游",
+    "confidence": "medium",
+    "appliesWhen": "报 content filtered，且原会话重试无效",
+    "tags": [
+      "内容过滤",
+      "kiro",
+      "上游拒绝"
+    ],
+    "owner": "fore4st",
+    "source": "Sub2 平台错误案例库 ERR-011"
+  },
+  {
+    "id": "err-012",
+    "date": "2026-11-06",
+    "title": "流式出现重复 message_start，网关把坏流映射成 502",
+    "rawInput": "```text\nmessages stream has duplicate message_start\n```\n\n平台异常记录：\n\n```json\n{\n  \"kind\": \"protocol_error:request_body_truncated\",\n  \"message\": \"messages stream has duplicate message_start\",\n  \"account_id\": 176,\n  \"at_unix_ms\": 1794448132305,\n  \"attempt_sequence\": 1,\n  \"upstream_request_body\": \"{\\\"request_body_truncated\\\":true}\"\n}\n```\n\n平台补充的完整调用事实：\n\n- 上游尝试数：`1`\n- 上游 HTTP：`200`\n- 上游传输错误：`false`\n- 重试次数：`0`\n- 平台最终 HTTP：`502`\n- 上游耗时：`1950ms`\n- 请求体字节数：`201836`\n- 归属：`error_owner=provider`、`error_source=upstream_http`",
+    "vendorRaw": "",
+    "status": "协议错误已确认；具体产生层待原始 SSE 补证",
+    "verdict": "draft",
+    "positionLayer": "流式转发",
+    "responsibilityLayer": "待确认",
+    "confidence": "pending",
+    "appliesWhen": "stream=true 且报 messages stream has duplicate message_start",
+    "tags": [
+      "sse",
+      "流式",
+      "协议错误",
+      "502"
+    ],
+    "owner": "fore4st",
+    "source": "Sub2 平台错误案例库 ERR-012"
+  }
+]

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import DiagnosisCard from '@/components/DiagnosisCard';
 import Mark from '@/components/Mark';
 import { scoreCase } from '@/lib/caseMatch';
+import { seedCases } from '@/lib/seedCases';
 import {
   CONFIDENCE_LABEL,
   MODALITY_LABEL,
@@ -30,7 +31,7 @@ export default function CasesPage() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    setCases(localCases());
+    setCases(mergeCases(localCases(), seedCases()));
     (async () => {
       try {
         const res = await fetch('/api/cases');
@@ -41,7 +42,7 @@ export default function CasesPage() {
           cases?: SavedCase[];
         };
         if (json.ok && json.cases) {
-          setCases(mergeCases(localCases(), json.cases));
+          setCases(mergeCases(localCases(), json.cases, seedCases()));
           setStorage('supabase');
         } else {
           setReason(json.reason ?? null);
@@ -127,7 +128,7 @@ export default function CasesPage() {
               {new Date(open.createdAt).toLocaleString('zh-CN')} · {CONFIDENCE_LABEL[open.confidence] ?? open.confidence}
             </span>
           </div>
-          <DiagnosisCard diagnosis={open.diagnosis} />
+          <DiagnosisCard diagnosis={open.diagnosis} seed={open.origin === 'seed'} />
         </div>
       )}
 
@@ -146,6 +147,7 @@ export default function CasesPage() {
               <span className="chip">{MODALITY_LABEL[c.modality] ?? c.modality}</span>
               <span className="chip">{c.positionLayer}</span>
               <span className="chip">{c.responsibilityLayer}</span>
+              {c.origin === 'seed' ? <span className="chip">历史案例</span> : null}
               {c.owner ? <span className="chip">记录人：{c.owner}</span> : null}
               {c.tags.map((t) => (
                 <span key={t} className="chip">
@@ -164,9 +166,13 @@ export default function CasesPage() {
               <button className="small" onClick={() => setOpen(c)}>
                 查看诊断
               </button>
-              <button className="small danger" onClick={() => remove(c)}>
-                删除
-              </button>
+              {c.origin === 'seed' ? (
+                <span className="muted">历史案例，不随云端删除</span>
+              ) : (
+                <button className="small danger" onClick={() => remove(c)}>
+                  删除
+                </button>
+              )}
             </div>
           </article>
         ))}

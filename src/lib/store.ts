@@ -12,7 +12,7 @@ export interface SavedCase {
   note: string;
   rawInput: string;
   diagnosis: Diagnosis;
-  origin?: 'local' | 'remote';
+  origin?: 'local' | 'remote' | 'seed';
   /** 这条结论现在还算不算数：工程师确认过 / 后来被推翻 / 草稿 */
   verdict?: 'confirmed' | 'overturned' | 'draft';
   /** 适用条件：写清「什么情况下这个结论成立」，防止被生搬硬套 */
@@ -108,9 +108,9 @@ export function casePayload(c: SavedCase): SavedCase {
 }
 
 /** 本地 + 云端合并：同 id 去重，按时间倒序 */
-export function mergeCases(local: SavedCase[], remote: SavedCase[]): SavedCase[] {
+export function mergeCases(...lists: SavedCase[][]): SavedCase[] {
   const map = new Map<string, SavedCase>();
-  for (const c of [...local, ...remote]) map.set(c.id, c);
+  for (const list of lists) for (const c of list) map.set(c.id, c);
   return [...map.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 

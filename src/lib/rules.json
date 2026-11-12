@@ -1,6 +1,6 @@
 {
-  "version": "1.1.0",
-  "updatedAt": "2026-11-11",
+  "version": "1.2.0",
+  "updatedAt": "2026-11-12",
   "positionLayers": [
     "入站校验",
     "鉴权与额度",
@@ -577,11 +577,14 @@
       "id": "gen-overloaded",
       "group": "通用",
       "title": "服务繁忙/过载",
-      "priority": 52,
-      "determinism": "weak",
+      "priority": 68,
+      "determinism": "medium",
       "when": {
         "any": [
           "overloaded",
+          "server_is_overloaded",
+          "slow_down",
+          "our servers are currently overloaded",
           "server busy",
           "system busy",
           "capacity",
@@ -594,10 +597,10 @@
       },
       "positionLayer": "上游执行",
       "responsibilityLayer": "上游",
-      "cause": "上游或平台资源池瞬时打满。通常是短时现象，和客户参数无关，但持续出现说明容量不足。",
+      "cause": "上游容量降载（server_is_overloaded / slow_down），请求级瞬时故障。平台识别后会在同一账号上重试，不会摘号；但如果上游已经返回 200 且 usage 全零，说明这次请求实际没被执行，属于降载的典型表现。",
       "customerCause": "当前服务请求量较大，暂时无法处理。",
       "customerFix": "加退避重试；批量任务错峰。",
-      "internalAction": "看同时段同模型的失败率是否整体抬升；若只有该客户，看是否其并发占满了配额。"
+      "internalAction": "看同一时段同模型失败率是否整体抬升；若只有该客户，看是否它并发占满了配额。注意「HTTP 200 + usage 全零」也是降载信号，不要当成计费异常或成功。"
     },
     {
       "id": "gen-model-notfound",
@@ -1601,6 +1604,8 @@
         "any": [
           "task not found",
           "task does not exist",
+          "media task not found",
+          "media_task_not_found",
           "任务不存在",
           "invalid task id",
           "task_id not found",
@@ -1612,7 +1617,7 @@
       "responsibilityLayer": "客户参数",
       "cause": "任务号不属于当前账号/key（最常见：用 A 账号的 key 查 B 账号创建的任务），或者任务号被截断/复制错，也可能是任务已过保留期被清理。",
       "customerCause": "用当前 key 查不到这个任务。",
-      "customerFix": "用创建任务时的那把 key 查询；核对 task_id 是否完整（注意别把 https:// 后面的路径片段截掉）；超过保留期（通常 24h~7 天）的任务查不到属正常。",
+      "customerFix": "用创建任务时的同一把 key 查询（不同 key 查不到是设计如此）；确认 task_id 完整；本平台视频任务只支持 `GET /v1/video/tasks/{id}`，用 POST 或把 id 放 query 里会直接判非法请求。",
       "internalAction": "拿 task_id 在后台查它属于哪个账号；确认平台的任务查询接口有没有做跨账号隔离。",
       "excluded": [
         "上游生成失败",
@@ -1649,6 +1654,300 @@
       "excluded": [
         "生成失败",
         "上游故障"
+      ]
+    },
+    {
+      "id": "vid-task-invalid-request",
+      "group": "视频",
+      "title": "视频任务请求格式不对（查任务的方式用错了）",
+      "priority": 84,
+      "determinism": "strong",
+      "when": {
+        "any": [
+          "invalid video task request",
+          "invalid_video_task_request"
+        ]
+      },
+      "positionLayer": "入站校验",
+      "responsibilityLayer": "客户参数",
+      "cause": "本平台视频任务只有两种合法调用：`POST /v1/video/tasks` 创建，`GET /v1/video/tasks/{id}` 查询。POST 到带 id 的路径会 404，把 task_id 放进 query 或 body 会直接被判 INVALID_VIDEO_TASK_REQUEST。",
+      "customerCause": "查询任务的方式不对，服务端把这请求当成非法的创建请求了。",
+      "customerFix": "查任务用 `GET /v1/video/tasks/{task_id}`，不要把 id 放在 query 或 body 里；创建任务用 `POST /v1/video/tasks`。",
+      "internalAction": "确认客户端 SDK 是不是把「创建」和「查询」拼成了同一个 POST；日志里看该请求是否带 task_id 字段。",
+      "excluded": [
+        "任务真的失败",
+        "上游生成失败"
+      ]
+    },
+    {
+      "id": "vid-task-not-found",
+      "group": "视频",
+      "title": "查不到这个任务（大概率不是同一把 key）",
+      "priority": 86,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "media task not found",
+          "media_task_not_found"
+        ]
+      },
+      "positionLayer": "路由与模型映射",
+      "responsibilityLayer": "客户参数",
+      "cause": "任务号不属于当前 key。本平台的任务按 key 隔离，用 A key 创建的任务用 B key 查会返回 404 MEDIA_TASK_NOT_FOUND；任务号被截断或超过保留期也会这样。",
+      "customerCause": "用当前这把 key 查不到这个任务号。",
+      "customerFix": "用创建任务时的同一把 key 查询；核对 task_id 是否完整（别把路径片段截掉）；超过保留期的任务查不到属于正常。",
+      "internalAction": "拿 task_id 在后台查它属于哪个 key；确认平台的任务查询有没有做跨 key 隔离。",
+      "excluded": [
+        "上游生成失败",
+        "额度不足"
+      ]
+    },
+    {
+      "id": "vid-liveness-502",
+      "group": "视频",
+      "title": "真人认证会话 502（InternalError）",
+      "priority": 88,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "liveness-sessions",
+          "liveness-results",
+          "ResponseMetadata",
+          "The service is temporarily unavailable",
+          "InternalError"
+        ]
+      },
+      "positionLayer": "上游提交",
+      "responsibilityLayer": "待确认",
+      "cause": "真人认证（活体）能力这条路走的是上游认证服务，502 InternalError 说明请求已通过鉴权和入参校验，卡在认证服务或它依赖的资源上。注意它和模型 502 不是一回事，不能复用「模型渠道」的结论。",
+      "customerCause": "真人认证服务当前不可用，创建认证会话失败了。",
+      "customerFix": "先别重复创建会话（每次都可能计费或占配额）；等平台确认恢复后再试。如果你拿到的是 400，那是字段问题（本接口字段是 CamelCase）。",
+      "internalAction": "对照同一 key 的 `/v1/models`、`/v1/usage` 是否 200（证明 key 和额度没问题）；再看缺字段是不是 400、无效 key 是不是 401。三条都成立时，把「认证服务故障」列第一嫌疑，不要写成客户参数问题。",
+      "excluded": [
+        "客户 key 无效",
+        "客户参数错误",
+        "额度不足"
+      ],
+      "pending": [
+        "认证服务侧的真实故障位置",
+        "该 key 是否已开通真人认证能力"
+      ]
+    },
+    {
+      "id": "gen-message-masks-cause",
+      "group": "通用",
+      "title": "外层文案没信息量，真因在 error.cause",
+      "priority": 80,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "参数解析失败",
+          "模型服务调用失败",
+          "message=参数解析失败"
+        ]
+      },
+      "positionLayer": "回传与组装",
+      "responsibilityLayer": "平台文案",
+      "cause": "平台的 `extractUpstreamErrorMessage` 只取 `error.message` → `detail` → `message`，不读 `error.cause`。所以「参数解析失败」「模型服务调用失败」这类中文外层文案经常完全误导，真实原因（如 `cause: Account invalid`）被丢掉了。",
+      "customerCause": "这条报错是平台转述的上游文案，本身信息不足，不能据此判断是参数写错。",
+      "customerFix": "暂时不用改参数；把完整响应体（含 cause 字段）发给平台，由平台看上游原始返回。",
+      "internalAction": "向平台索取上游**完整响应体**，不要接受提取后的 message；重点看 `error.cause`。若 cause 是凭据类（Account invalid 等），应按账号问题处理，不是客户端参数问题。",
+      "excluded": [
+        "客户端参数错误（在拿到 cause 之前不能这么判）"
+      ],
+      "pending": [
+        "上游完整响应体里的 error.cause"
+      ]
+    },
+    {
+      "id": "gen-count-tokens-degraded",
+      "group": "通用",
+      "title": "count_tokens 404 是预期降级，不是故障",
+      "priority": 82,
+      "determinism": "strong",
+      "when": {
+        "any": [
+          "count_tokens endpoint is not supported by upstream",
+          "count_tokens endpoint is not supported"
+        ]
+      },
+      "positionLayer": "回传与组装",
+      "responsibilityLayer": "平台文案",
+      "cause": "上游不支持 count_tokens 时，平台按设计返回 404，让客户端 fallback 到本地 token 估算。这条 404 不代表模型不可用，也不影响真实对话调用。",
+      "customerCause": "token 计数接口在你的调用链路上不可用，这是预期的降级，不影响正常对话。",
+      "customerFix": "本地估算 token 即可，或者在业务里跳过 count_tokens 调用。",
+      "internalAction": "确认是不是同一个 key 的 `/v1/messages` 正常、只有 count_tokens 404；如果是，直接按预期降级解释，不要往「模型降智」上带。",
+      "excluded": [
+        "模型不可用",
+        "模型降智"
+      ]
+    },
+    {
+      "id": "gen-context-canceled",
+      "group": "通用",
+      "title": "客户端主动断开（context canceled）",
+      "priority": 78,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "context canceled",
+          "context cancelled",
+          "client disconnected",
+          "499"
+        ]
+      },
+      "positionLayer": "流式转发",
+      "responsibilityLayer": "客户参数",
+      "cause": "`context canceled` 是调用方主动取消（最常见是客户端超时或用户关掉页面），不是超时（那是 `context deadline exceeded`），也不是上游故障。平台按设计不记上游错误、不换号。",
+      "customerCause": "这次是调用方这边把连接断开了，不是服务端生成失败。",
+      "customerFix": "检查客户端超时设置和流式读取逻辑（长任务别把 read timeout 设得太短）；需要更长时间时用流式或异步任务接口。",
+      "internalAction": "区分 canceled 与 deadline exceeded：前者客户端断开，后者才是超时。再看有没有同 request id 的后续重试。",
+      "excluded": [
+        "上游故障"
+      ]
+    },
+    {
+      "id": "tr-anthropic-beta-bedrock",
+      "group": "转译",
+      "title": "anthropic-beta 被透传到 Bedrock 触发 400",
+      "priority": 86,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "anthropic-beta",
+          "ValidationException",
+          "Unexpected value(s)"
+        ]
+      },
+      "positionLayer": "上游提交",
+      "responsibilityLayer": "平台代码",
+      "cause": "`anthropic-beta` 是 provider 敏感头：Anthropic 直连支持的 beta token 传到 Bedrock Invoke 上会触发 400 ValidationException。平台标准转发路径有白名单过滤，CC 兼容路径和 passthrough 路径可能没有。",
+      "customerCause": "这次请求带上了一个只有 Anthropic 直连才认的 beta 头，被 Bedrock 渠道拒绝了。",
+      "customerFix": "如果客户端可以控制，去掉 `anthropic-beta` 头再试一次；这类头本来就不该跨 provider 透传。",
+      "internalAction": "先确认走的是哪条转发路径（标准 / CC 兼容 / passthrough），再看 `filterBedrockBetaTokens` 白名单是否覆盖该 token；模板里预置的 beta token 也会命中。",
+      "excluded": [
+        "客户端参数写错（该头可能是平台模板注入）"
+      ],
+      "pending": [
+        "命中的具体 beta token",
+        "该渠道的转发路径"
+      ]
+    },
+    {
+      "id": "gen-amrf-enum",
+      "group": "通用",
+      "title": "additionalModelRequestFields 枚举 400",
+      "priority": 86,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "additionalModelRequestFields",
+          "does not have a value in the enumeration",
+          "Invalid additionalModelRequestFields"
+        ]
+      },
+      "positionLayer": "参数映射与转译",
+      "responsibilityLayer": "双方",
+      "cause": "`additionalModelRequestFields` 是 Bedrock Converse 的**字段容器名**，不是客户端真的发了这个字段——平台把 Anthropic 原生字段（如 thinking）映射进容器后转发。报错里的枚举列表就是容器内那个字段的合法取值。所以「客户端发了非法字段」这个判断通常是错的。",
+      "customerCause": "平台在把请求转成上游格式时，某个字段的取值不被上游这个模型版本接受。",
+      "customerFix": "先按报错里的枚举改这一项的取值（例如 thinking.type 换成枚举里的值），或直接省略该字段用默认行为。",
+      "internalAction": "把容器内字段和枚举对上（多数字段是 thinking.type）；确认客户端原始 body 里有没有该字段——平台对未知顶层字段是静默丢弃的，所以客户端写这个字段根本到不了上游。",
+      "excluded": [
+        "客户端发了未知顶层字段"
+      ]
+    },
+    {
+      "id": "gen-duplicate-message-start",
+      "group": "通用",
+      "title": "流里出现重复 message_start",
+      "priority": 88,
+      "determinism": "pending",
+      "when": {
+        "any": [
+          "duplicate message_start",
+          "messages stream has duplicate message_start"
+        ]
+      },
+      "positionLayer": "流式转发",
+      "responsibilityLayer": "待确认",
+      "cause": "同一个 Messages 流里出现了第二个开始事件，流协议状态机没法继续。可能是上游重复发，也可能是网关在流开始后重试/拼接了多个片段——不看原始 SSE 序列分不出来。",
+      "customerCause": "这次流式响应在协议层坏了，客户端解析不下去。",
+      "customerFix": "不要原样重试同一会话；新开一轮、改用非流式再试，能绕开就先绕开。",
+      "internalAction": "取原始 SSE 事件序列，比较两个 message_start 的 message id、中间事件和重试日志；重点看是不是 failover 或重试在流开始后又拼了一段。",
+      "pending": [
+        "原始 SSE 事件序列",
+        "该次请求有没有触发重试或换号"
+      ]
+    },
+    {
+      "id": "gen-model-not-in-group",
+      "group": "通用",
+      "title": "「模型不属于该分组所在平台」= 端点用错了",
+      "priority": 88,
+      "determinism": "strong",
+      "when": {
+        "any": [
+          "请求模型不属于该分组所在平台",
+          "model_not_supported"
+        ]
+      },
+      "positionLayer": "入站校验",
+      "responsibilityLayer": "客户参数",
+      "cause": "这句文案提到「分组」，但和 Key 权限无关，真实原因是**端点与模型所属平台不匹配**：Claude 要走 `/v1/messages`，GPT / GLM / Qwen / DeepSeek 要走 `/v1/chat/completions`，走错方向双向都会报这一句。",
+      "customerCause": "调用的端点和这个模型所属的平台对不上。",
+      "customerFix": "Claude 系用 `POST /v1/messages`（带 `anthropic-version` 头），其他模型用 `POST /v1/chat/completions`；同一把 key 换端点再试即可。",
+      "internalAction": "核对请求路径与模型系列；如果两边都对却仍报这句，再查是不是平台自配置的错误透传规则改写了文案。",
+      "excluded": [
+        "Key 权限不足",
+        "模型未开通"
+      ]
+    },
+    {
+      "id": "gen-model-not-priced",
+      "group": "通用",
+      "title": "模型未配置定价被拒",
+      "priority": 84,
+      "determinism": "strong",
+      "when": {
+        "any": [
+          "该模型未配置定价",
+          "model_not_priced",
+          "not priced"
+        ]
+      },
+      "positionLayer": "路由与模型映射",
+      "responsibilityLayer": "平台代码",
+      "cause": "该模型在上游侧缺销售单价配置，平台选择直接拒绝而不是按 0 计费。属于平台配置缺失，不是客户问题。",
+      "customerCause": "这个模型在平台上还没配价格，暂时调不了。",
+      "customerFix": "换用模型列表里其他可用模型；或者等平台把这个模型的定价补上。",
+      "internalAction": "查该模型的 pricing 配置（`/admin/platforms/{id}/models/{modelId}/pricing`）；确认是漏配还是刻意下线。",
+      "excluded": [
+        "客户参数错误",
+        "额度不足"
+      ]
+    },
+    {
+      "id": "vid-prompt-reference-format",
+      "group": "视频",
+      "title": "参考素材没用 @图片1 这种写法",
+      "priority": 70,
+      "determinism": "medium",
+      "when": {
+        "any": [
+          "参考图1",
+          "参考视频1",
+          "参考音频1",
+          "参考图 1"
+        ]
+      },
+      "positionLayer": "参数映射与转译",
+      "responsibilityLayer": "客户参数",
+      "cause": "多模态参考任务要求提示词里用 `@图片1` / `@视频1` / `@音频1` 引用素材，写成「参考图1」这类自然语言时，模型可能认不出对应的是哪份素材，表现为任务失败或结果不对。这是输入风险，不是平台故障。",
+      "customerCause": "提示词里引用素材的写法不符合要求，模型可能没把素材和描述对上。",
+      "customerFix": "把「参考图1」改成 `@图片1`、「参考视频1」改成 `@视频1`，再重跑一次（同一份素材即可）。",
+      "internalAction": "对照官方提示词规范看引用格式；如果改成 @ 写法后仍失败，再往素材和审核方向查。",
+      "excluded": [
+        "平台生成失败"
       ]
     }
   ]

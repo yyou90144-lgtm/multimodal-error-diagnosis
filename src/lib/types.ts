@@ -28,6 +28,10 @@ export interface ExtractedFields {
   upstreamTaskId?: string;
   requestId?: string;
   stage?: string;
+  /** 异步任务状态：queued / processing / failed / succeeded */
+  taskStatus?: string;
+  /** 异步任务是否已到终态 */
+  isFinal?: boolean;
   createdAt?: string;
   finishedAt?: string;
   elapsedMs?: number;

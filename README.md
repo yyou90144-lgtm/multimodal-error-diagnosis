@@ -118,6 +118,33 @@ npm run test:e2e  # 直接调 route handler + 渲染组件，不需要起服务�
 
 案例元信息存在 `diagnosis` 这个 jsonb 字段里（`caseMeta`），所以不用改表结构、不用跑迁移。
 
+### 内置案例：Sub2 平台 12 个真实案例
+
+`src/lib/seedCases.json` 里预置了 12 个来自真实排查记录的案例（`ERR-001` ~ `ERR-012`），开箱即搜，不占 Supabase 空间：
+
+| 编号 | 一句话 | 定性 |
+| --- | --- | --- |
+| ERR-001 | `gpt-5.4` / `codex-auto-review` 稳定 502，换 Key 仍复现 | 上游执行 / 上游 |
+| ERR-002 | 「请求模型不属于该分组所在平台」其实是端点用错了 | 入站校验 / 客户参数 |
+| ERR-003 | 同一模型在两把 Key 上一个 502 一个 200 | 路由映射 / 待确认 |
+| ERR-004 | 上游容量降载：全零 usage + 客户端断开 | 流式转发 / 上游 |
+| ERR-005 | `count_tokens` 400「参数解析失败」真因是账号凭据失效 | 上游执行 / 上游 |
+| ERR-006 | `anthropic-beta` 透传 Bedrock 触发 400 | 上游提交 / 平台代码 |
+| ERR-007 | `thinking.type=disabled` 触发 AMRF 枚举 400 | 参数转译 / 双方 |
+| ERR-008 | Claude 5.5 / GPT-6 参数契约偏差 | 参数转译 / 双方 |
+| ERR-009 | 真人认证会话稳定 502 | 上游提交 / 待确认 |
+| ERR-010 | 视频任务只回 `[VIDEO_TASK_FAILED]`，换 Key 能成功 | 素材前置 / 待确认 |
+| ERR-011 | Kiro 上游内容过滤拒绝 | 上游执行 / 上游 |
+| ERR-012 | 流式重复 `message_start` | 流式转发 / 待确认 |
+
+两条规则：
+
+1. **标题、位置层、责任层、置信度是人工定的**，来自当时的判断，不随规则变化；
+2. **证据和话术由当前规则重新生成**——规则修好了，历史案例的卡片会跟着变好；卡片顶上会提示「这是历史归档案例」，对外前请对照案例备注。
+
+种子数据只读：`/cases` 页不给它「删除」按钮，也不会写进 Supabase。
+
+
 Supabase 建表：把 `supabase/schema.sql` 贴进 SQL Editor 跑一遍即可，里面已经建了 `diagnosis_cases` 表、三个索引和 anon 读/写策略。
 
 > ⚠️ 上线前必改：schema 里的 anon 写策略等于「拿到 anon key 的人都能写」。如果案例里会出现客户名、请求体、账号信息，请改成 service_role + 服务端鉴权，并关掉 anon 的 insert 策略。
